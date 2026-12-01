@@ -49,6 +49,15 @@ const salesCallLogSchema = new mongoose.Schema({
     hasRecording: { type: Boolean, default: false },
     recordingUrl: { type: String, default: '' },
     disposition: { type: String, default: '' },
+    transcriptionStatus: {
+        type: String,
+        enum: ['none', 'queued', 'processing', 'completed', 'failed'],
+        default: 'none'
+    },
+    transcriptSummary: { type: String, default: '' },
+    transcriptText: { type: String, default: '' },
+    transcriptLanguage: { type: String, default: '' },
+    transcriptSentiment: { type: String, default: '' },
     verificationStatus: { 
         type: String, 
         enum: ['unverified', 'agent_reported', 'provider_confirmed'], 

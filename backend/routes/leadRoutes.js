@@ -245,7 +245,12 @@ router.get('/:id/timeline', protect, checkPermission('leads', 'view'), async (re
             source: c.source,
             hasRecording: Boolean(c.hasRecording && c.recordingUrl),
             recordingUrl: c.recordingUrl || '',
-            verificationStatus: c.verificationStatus
+            verificationStatus: c.verificationStatus,
+            transcriptionStatus: c.transcriptionStatus || 'none',
+            transcriptSummary: c.transcriptSummary || '',
+            transcriptText: c.transcriptText || '',
+            transcriptLanguage: c.transcriptLanguage || '',
+            transcriptSentiment: c.transcriptSentiment || ''
         }));
 
         const timeline = [...activityItems, ...callItems]
