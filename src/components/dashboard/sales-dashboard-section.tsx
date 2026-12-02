@@ -26,6 +26,7 @@ import api from '@/lib/api-client'
 import { TelecallerDeepAnalytics } from '@/components/dashboard/telecaller-deep-analytics'
 import { SalesGrowthSuite } from '@/components/dashboard/sales-growth-suite'
 import { WebFormPerformanceSection } from '@/components/dashboard/web-form-performance-section'
+import { LeadCallTrackingTab } from '@/components/dashboard/lead-call-tracking-tab'
 
 interface SalesDashboardProps {
     className?: string
@@ -37,6 +38,7 @@ export function SalesDashboardSection({ className }: SalesDashboardProps) {
     const [loading, setLoading] = useState<boolean>(true)
     const [data, setData] = useState<any>(null)
     const [pipelineStages, setPipelineStages] = useState<any[]>([])
+    const [activeSectionTab, setActiveSectionTab] = useState<'overview' | 'lead_tracking'>('overview')
 
     useEffect(() => {
         api.get('/leads/stages').then(res => {
@@ -142,6 +144,41 @@ export function SalesDashboardSection({ className }: SalesDashboardProps) {
                 <div className="absolute right-0 top-0 h-48 w-48 bg-primary/20 blur-3xl rounded-full pointer-events-none" />
                 <div className="absolute left-1/3 bottom-0 h-32 w-32 bg-indigo-500/20 blur-3xl rounded-full pointer-events-none" />
             </div>
+
+            {/* Section Tab Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/30 p-1.5 rounded-2xl border border-border/50">
+                <div className="inline-flex rounded-xl bg-background/90 p-1 border border-border/40 gap-1">
+                    <button
+                        type="button"
+                        onClick={() => setActiveSectionTab('overview')}
+                        className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                            activeSectionTab === 'overview'
+                                ? 'bg-primary text-primary-foreground shadow-xs'
+                                : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                    >
+                        <BarChart3 className="h-3.5 w-3.5" />
+                        <span>Sales Overview</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setActiveSectionTab('lead_tracking')}
+                        className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                            activeSectionTab === 'lead_tracking'
+                                ? 'bg-indigo-600 text-white shadow-xs'
+                                : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                    >
+                        <PhoneCall className="h-3.5 w-3.5" />
+                        <span>Leads Tracking (Calls &amp; Follow-ups)</span>
+                    </button>
+                </div>
+            </div>
+
+            {activeSectionTab === 'lead_tracking' ? (
+                <LeadCallTrackingTab agents={data?.allAgents || agents} />
+            ) : (
+                <>
 
             {/* Top 6 KPI Metric Cards - Claymorphic with Zero Text Clipping & Auto-Distributing Grid */}
             <div 
@@ -507,6 +544,8 @@ export function SalesDashboardSection({ className }: SalesDashboardProps) {
                 agents={data?.agents || []} 
                 onSelectAgentForKanban={(ag) => navigate('/leads')}
             />
+                </>
+            )}
         </div>
     )
 }

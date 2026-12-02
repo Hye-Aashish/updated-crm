@@ -5,6 +5,7 @@ const Amc = require('../models/Amc');
 const Invoice = require('../models/Invoice');
 const { protect, checkPermission } = require('../middleware/authMiddleware');
 const { applyCreatorScope, assertCreatorAccess } = require('../utils/dataScope');
+const { syncAmcToGoogle, cancelAmcFromGoogle } = require('../services/crmCalendarSync');
 
 // Helper: generate next invoice number
 const getNextInvoiceNumber = async () => {
@@ -175,6 +176,7 @@ router.post('/', protect, checkPermission('amc', 'create'), async (req, res) => 
             .populate({ path: 'clientProductId', populate: { path: 'product', select: 'name' } })
             .populate('clientId', 'name email company');
 
+        void syncAmcToGoogle(populated, req.user, 'created').catch(() => {});
         return res.status(201).json(populated);
     } catch (err) {
         console.error('[AMC CREATE ERROR STACK TRACE]', err.stack);
@@ -247,6 +249,7 @@ router.put('/:id', protect, checkPermission('amc', 'edit'), async (req, res, nex
             .populate({ path: 'clientProductId', populate: { path: 'product', select: 'name' } })
             .populate('clientId', 'name email company')
             .populate('invoices', 'invoiceNumber total status date');
+        void syncAmcToGoogle(updated, req.user, 'updated').catch(() => {});
         res.json(updated);
     } catch (err) {
         next(err);
@@ -264,6 +267,7 @@ router.delete('/:id', protect, checkPermission('amc', 'delete'), async (req, res
         const access = await assertCreatorAccess(req.user, existing, 'amc');
         if (!access.ok) return res.status(access.status).json({ message: access.message });
         await Amc.findByIdAndDelete(req.params.id);
+        void cancelAmcFromGoogle(req.params.id, req.user).catch(() => {});
         res.json({ message: 'AMC deleted successfully' });
     } catch (err) {
         next(err);
@@ -402,6 +406,7 @@ router.post('/:id/renew', protect, checkPermission('amc', 'edit'), async (req, r
             .populate('clientId', 'name email company')
             .populate('invoices', 'invoiceNumber total status date');
 
+        void syncAmcToGoogle(populated, req.user, 'updated').catch(() => {});
         res.json({ success: true, amc: populated, message: 'AMC renewed!' });
     } catch (err) {
         next(err);

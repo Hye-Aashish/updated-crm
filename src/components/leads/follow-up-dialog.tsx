@@ -9,11 +9,13 @@ import { Badge } from '@/components/ui/badge'
 import {
     Phone, PhoneOff, PhoneCall, MessageSquare, Mail, Calendar,
     CheckCircle2, XCircle, Clock, AlertTriangle, Loader2, UserCheck,
-    Timer, Play, Square, Smartphone
+    Timer, Play, Square, Smartphone, Users, Bell
 } from 'lucide-react'
 import { Checkbox } from '@/components/ui/checkbox'
 import type { Lead, PipelineStage } from '@/types'
-import { addDays, setHours, setMinutes, format } from 'date-fns'
+import { addDays, setHours, setMinutes } from 'date-fns'
+import { useAppStore } from '@/store'
+import api from '@/lib/api-client'
 
 interface FollowUpDialogProps {
     lead: Lead | null
@@ -46,6 +48,12 @@ export function FollowUpDialog({ lead, isOpen, onClose, stages, onSaveFollowUp }
     const [followUpType, setFollowUpType] = useState<string>('call')
     const [newStage, setNewStage] = useState<string>('')
     const [saving, setSaving] = useState<boolean>(false)
+    const { currentUser, users: storeUsers } = useAppStore()
+    const myId = currentUser?.id || (currentUser as any)?._id || ''
+    const [teamUsers, setTeamUsers] = useState<any[]>([])
+    const [notifyUserIds, setNotifyUserIds] = useState<string[]>([])
+    const [showTeamPicker, setShowTeamPicker] = useState<boolean>(false)
+    const [externalEmailsText, setExternalEmailsText] = useState<string>('')
     const [sendToApp, setSendToApp] = useState<boolean>(false)
 
     // Call Duration tracking (Minutes & Seconds + Live call timer)
@@ -89,6 +97,17 @@ export function FollowUpDialog({ lead, isOpen, onClose, stages, onSaveFollowUp }
             setIsTimerRunning(false)
             setTimerSeconds(120)
             setSendToApp(false)
+            setNotifyUserIds(myId ? [myId] : [])
+            setShowTeamPicker(false)
+            setExternalEmailsText('')
+
+            if (Array.isArray(storeUsers) && storeUsers.length > 0) {
+                setTeamUsers(storeUsers.filter((u: any) => u.role !== 'client'))
+            } else {
+                api.get('/calendar/options')
+                    .then(r => { if (Array.isArray(r.data?.employees)) setTeamUsers(r.data.employees) })
+                    .catch(() => {})
+            }
 
             // Default next follow-up: Tomorrow 11:30 AM
             const defaultNext = setMinutes(setHours(addDays(new Date(), 1), 11), 30)
@@ -144,6 +163,11 @@ export function FollowUpDialog({ lead, isOpen, onClose, stages, onSaveFollowUp }
             const selectedOutcomeObj = OUTCOMES.find(o => o.id === outcome)
             const totalDurationSecs = Math.max(0, (Number(durationMinutes) || 0) * 60 + (Number(durationSeconds) || 0))
 
+            const parsedExternalEmails = externalEmailsText
+                .split(/[\s,;]+/)
+                .map((e) => e.trim().toLowerCase())
+                .filter(Boolean)
+
             const payload = {
                 outcome: selectedOutcomeObj?.label || outcome,
                 note: note.trim(),
@@ -155,6 +179,8 @@ export function FollowUpDialog({ lead, isOpen, onClose, stages, onSaveFollowUp }
                 reminderTone,
                 noNextFollowUp: !hasNextFollowUp,
                 newStage: !hasNextFollowUp ? newStage : undefined,
+                notifyUserIds: hasNextFollowUp ? notifyUserIds : [],
+                externalEmails: hasNextFollowUp ? parsedExternalEmails : [],
                 sendToApp: Boolean(
                     sendToApp && hasNextFollowUp && followUpType === 'call' && nextDate
                 )
@@ -406,6 +432,84 @@ export function FollowUpDialog({ lead, isOpen, onClose, stages, onSaveFollowUp }
                                         </SelectContent>
                                     </Select>
                                 </div>
+                            </div>
+
+                            {/* Self / Employee Notification Selection */}
+                            <div className="space-y-2 pt-2 border-t border-border/40">
+                                <div className="flex items-center justify-between gap-2">
+                                    <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                                        <Bell className="h-3.5 w-3.5 text-emerald-600" /> Who gets notified?
+                                    </Label>
+                                    {teamUsers.length > 1 && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowTeamPicker((v) => !v)}
+                                            className="text-[11px] font-bold text-primary hover:underline flex items-center gap-1"
+                                        >
+                                            <Users className="h-3 w-3" />
+                                            {showTeamPicker ? 'Hide Team' : 'Select More Employees'}
+                                        </button>
+                                    )}
+                                </div>
+
+                                {myId && (
+                                    <label className="flex items-center justify-between gap-2 text-xs px-2.5 py-2 rounded-lg bg-background border border-border/60 cursor-pointer">
+                                        <span className="flex items-center gap-2 font-semibold">
+                                            <Checkbox
+                                                checked={notifyUserIds.includes(myId)}
+                                                onCheckedChange={(checked) => {
+                                                    setNotifyUserIds((prev) =>
+                                                        checked === true
+                                                            ? Array.from(new Set([...prev, myId]))
+                                                            : prev.filter((id) => id !== myId)
+                                                    )
+                                                }}
+                                            />
+                                            Notify Myself ({currentUser?.name || 'Me'})
+                                        </span>
+                                        {currentUser?.email && (
+                                            <span className="text-[10px] text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 px-1.5 py-0.5 rounded truncate max-w-[160px]">
+                                                {currentUser.email}
+                                            </span>
+                                        )}
+                                    </label>
+                                )}
+
+                                {showTeamPicker && (
+                                    <div className="max-h-28 overflow-y-auto rounded-lg border border-border/60 bg-background p-2 space-y-1">
+                                        {teamUsers.filter((u: any) => (u._id || u.id) !== myId).map((u: any) => {
+                                            const uid = u._id || u.id
+                                            const checked = notifyUserIds.includes(uid)
+                                            return (
+                                                <label key={uid} className="flex items-center justify-between gap-2 text-xs py-1 px-1 rounded hover:bg-muted/40 cursor-pointer">
+                                                    <span className="flex items-center gap-2 min-w-0">
+                                                        <Checkbox
+                                                            checked={checked}
+                                                            onCheckedChange={(v) => {
+                                                                setNotifyUserIds((prev) =>
+                                                                    v === true
+                                                                        ? Array.from(new Set([...prev, uid]))
+                                                                        : prev.filter((id) => id !== uid)
+                                                                )
+                                                            }}
+                                                        />
+                                                        <span className="font-semibold truncate">{u.name}</span>
+                                                    </span>
+                                                    <span className="text-[10px] text-muted-foreground truncate max-w-[150px]">
+                                                        {u.email || 'No email'}
+                                                    </span>
+                                                </label>
+                                            )
+                                        })}
+                                    </div>
+                                )}
+
+                                <Input
+                                    value={externalEmailsText}
+                                    onChange={(e) => setExternalEmailsText(e.target.value)}
+                                    placeholder="Optional extra email ID(s) to notify..."
+                                    className="h-8 text-xs bg-background rounded-lg"
+                                />
                             </div>
 
                             {followUpType === 'call' && nextDate ? (

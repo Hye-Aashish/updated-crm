@@ -104,6 +104,29 @@ const settingSchema = new mongoose.Schema({
         templateName: { type: String, default: 'invoice_notification' },
         enabled: { type: Boolean, default: true }
     },
+    googleCalendar: {
+        enabled: { type: Boolean, default: false },
+        clientId: { type: String, default: '' },
+        clientSecret: { type: String, default: '' }, // Stored AES-256-GCM encrypted via encryptSecret
+        redirectUri: { type: String, default: '' },
+        calendarId: { type: String, default: 'primary' },
+        autoCreateMeetLink: { type: Boolean, default: true },
+        syncFollowUps: { type: Boolean, default: true },
+        syncSalesMeetings: { type: Boolean, default: true },
+        syncProjects: { type: Boolean, default: true },
+        syncTasks: { type: Boolean, default: true },
+        syncBillingAndAssets: { type: Boolean, default: true },
+        sendStartAndEndAlerts: { type: Boolean, default: true },
+        sendEmailNotifications: { type: Boolean, default: true },
+        sendRealtimeNotifications: { type: Boolean, default: true },
+        notifyAdminEmails: [{ type: String, trim: true, lowercase: true }],
+        notifyAllEmployeesWithEmail: { type: Boolean, default: false },
+        employeeNotificationRules: [{
+            userId: { type: String, required: true },
+            notifyAll: { type: Boolean, default: true },
+            categories: [{ type: String }]
+        }]
+    },
     updatedAt: { type: Date, default: Date.now }
 });
 

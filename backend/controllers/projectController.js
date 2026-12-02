@@ -7,6 +7,13 @@ const ProjectFollowUp = require('../models/ProjectFollowUp');
 const { generateAutoInvoice } = require('../services/invoiceService');
 const { encryptSecret, decryptSecret } = require('../utils/securityHelpers');
 const { assertProjectAccess } = require('../utils/assertAccess');
+const {
+    syncProjectToGoogle,
+    cancelProjectFromGoogle,
+    syncCheckpointToGoogle,
+    cancelCheckpointFromGoogle,
+    syncProjectFollowUpToGoogle
+} = require('../services/crmCalendarSync');
 
 const isAdminOrOwnerUser = (user) => {
     const role = String(user?.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
@@ -284,6 +291,15 @@ exports.createProject = async (req, res, next) => {
 
         await recalculateProjectMetrics(newProject._id);
         const finalProject = await Project.findById(newProject._id);
+
+        // Non-blocking A-to-Z Google Calendar sync (Project Start + End + Milestones + Checkpoints)
+        void syncProjectToGoogle(finalProject, req.user, 'created').catch(() => {});
+        ProjectCheckpoint.find({ projectId: newProject._id }).lean().then((cps) => {
+            cps.forEach((cp) => {
+                void syncCheckpointToGoogle(cp, req.user, 'created').catch(() => {});
+            });
+        }).catch(() => {});
+
         res.status(201).json(formatProjectForUser(finalProject, req.user));
     } catch (err) {
         next(err);
@@ -384,6 +400,7 @@ exports.updateProject = async (req, res, next) => {
         }
 
         await recalculateProjectMetrics(updatedProject._id);
+        void syncProjectToGoogle(updatedProject, req.user, 'updated').catch(() => {});
         res.json(formatProjectForUser(updatedProject, req.user));
     } catch (err) {
         next(err);
@@ -425,6 +442,7 @@ exports.updateDeliverables = async (req, res, next) => {
 
         await logActivity(updatedProject._id, req.user, 'DELIVERABLE_UPDATED', `Deliverable links/status updated by ${req.user.name}.`);
         await recalculateProjectMetrics(updatedProject._id);
+        void syncProjectToGoogle(updatedProject, req.user, 'updated').catch(() => {});
         res.json(formatProjectForUser(updatedProject, req.user));
     } catch (err) {
         next(err);
@@ -442,6 +460,7 @@ exports.deleteProject = async (req, res, next) => {
         await ProjectActivity.deleteMany({ projectId: req.params.id });
         await ProjectFollowUp.deleteMany({ projectId: req.params.id });
 
+        void cancelProjectFromGoogle(req.params.id, req.user).catch(() => {});
         res.json({ message: 'Project deleted successfully' });
     } catch (err) {
         next(err);
@@ -469,6 +488,7 @@ exports.createCheckpoint = async (req, res, next) => {
         const saved = await cp.save();
         await logActivity(req.params.id, req.user, 'CHECKPOINT_CREATED', `Checkpoint "${saved.title}" created.`);
         await recalculateProjectMetrics(req.params.id);
+        void syncCheckpointToGoogle(saved, req.user, 'created').catch(() => {});
         res.status(201).json(saved);
     } catch (err) {
         next(err);
@@ -528,6 +548,7 @@ exports.updateCheckpointStatus = async (req, res, next) => {
         await cp.save();
         await logActivity(cp.projectId, req.user, 'CHECKPOINT_STATUS_CHANGED', `Checkpoint "${cp.title}" updated to status "${cp.status}".`);
         await recalculateProjectMetrics(cp.projectId);
+        void syncCheckpointToGoogle(cp, req.user, 'updated').catch(() => {});
 
         res.json(cp);
     } catch (err) {
@@ -541,6 +562,7 @@ exports.deleteCheckpoint = async (req, res, next) => {
         if (!cp) return res.status(404).json({ message: 'Checkpoint not found' });
         await logActivity(cp.projectId, req.user, 'CHECKPOINT_DELETED', `Checkpoint "${cp.title}" removed.`);
         await recalculateProjectMetrics(cp.projectId);
+        void cancelCheckpointFromGoogle(req.params.checkpointId, req.user).catch(() => {});
         res.json({ message: 'Checkpoint deleted' });
     } catch (err) {
         next(err);
@@ -632,6 +654,7 @@ exports.createFollowUp = async (req, res, next) => {
         });
 
         await logActivity(req.params.id, req.user, 'FOLLOWUP_SCHEDULED', `Follow-up scheduled for ${new Date(saved.followUpDate).toLocaleDateString()}`);
+        void syncProjectFollowUpToGoogle(saved, req.user, 'created').catch(() => {});
         res.status(201).json(saved);
     } catch (err) {
         next(err);
@@ -654,6 +677,7 @@ exports.updateFollowUp = async (req, res, next) => {
             if (req.body[field] !== undefined) safeUpdate[field] = req.body[field];
         }
         const updated = await ProjectFollowUp.findByIdAndUpdate(req.params.followUpId, safeUpdate, { new: true, runValidators: true });
+        void syncProjectFollowUpToGoogle(updated, req.user, 'updated').catch(() => {});
         res.json(updated);
     } catch (err) {
         next(err);

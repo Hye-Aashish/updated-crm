@@ -7,6 +7,13 @@ const Notification = require('../models/Notification');
 const Client = require('../models/Client');
 const User = require('../models/User');
 const { protect } = require('../middleware/authMiddleware');
+const {
+    normalizeEmails,
+    syncAndNotifyEvent,
+    resolveEventRecipients,
+    sendCalendarNotificationEmails
+} = require('../services/googleCalendarService');
+const { notifyUsersRealtime } = require('../utils/realtimeNotifier');
 
 function userId(req) {
     return req.user._id.toString();
@@ -220,6 +227,28 @@ router.get('/upcoming', protect, async (req, res) => {
     }
 });
 
+// ── GET /options — Employees & Current Working Clients for scheduling selectors
+router.get('/options', protect, async (req, res) => {
+    try {
+        if (req.user?.role === 'client') {
+            return res.status(403).json({ message: 'Not authorized' });
+        }
+        const [employees, clients] = await Promise.all([
+            User.find({ role: { $ne: 'client' } })
+                .select('_id name email role designation department')
+                .sort({ name: 1 })
+                .lean(),
+            Client.find({ status: { $ne: 'inactive' } })
+                .select('_id name company email phone status')
+                .sort({ company: 1, name: 1 })
+                .lean()
+        ]);
+        res.json({ employees, clients });
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
 // ── GET /reminders/due — Due reminders polling ──────────────────────────────
 router.get('/reminders/due', protect, async (req, res) => {
     try {
@@ -241,12 +270,39 @@ router.get('/reminders/due', protect, async (req, res) => {
                 ev.reminderSentAt = now;
                 await ev.save();
                 try {
-                    await Notification.create({
-                        userId: uid,
+                    const { allUserIds, allEmails } = await resolveEventRecipients({
+                        kind: ['call', 'reminder'].includes(ev.type) ? 'lead_followup' : 'calendar_event',
+                        ownerId: ev.ownerId,
+                        attendeeIds: ev.attendeeIds || [],
+                        externalEmails: ev.externalEmails || [],
+                        clientId: ev.clientId,
+                        leadId: ev.leadId
+                    });
+                    await notifyUsersRealtime({
+                        userIds: allUserIds,
                         title: `Reminder: ${ev.title}`,
                         message: `${ev.clientName ? `Client: ${ev.clientName} · ` : ''}${new Date(ev.startAt).toLocaleString()}`,
                         type: 'calendar_reminder',
-                        relatedId: ev._id.toString()
+                        relatedId: ev._id.toString(),
+                        relatedType: 'calendar_event',
+                        link: '/calendar'
+                    });
+                    await sendCalendarNotificationEmails({
+                        emails: allEmails,
+                        action: 'reminder',
+                        kind: ['call', 'reminder'].includes(ev.type) ? 'lead_followup' : 'calendar_event',
+                        title: ev.title,
+                        description: ev.description || ev.notes || '',
+                        startAt: ev.startAt,
+                        endAt: ev.endAt,
+                        allDay: Boolean(ev.allDay),
+                        location: ev.location || '',
+                        meetingLink: ev.meetingLink || '',
+                        googleCalendarLink: ev.googleCalendarLink || '',
+                        ownerName: ev.ownerName || '',
+                        clientName: ev.clientName || '',
+                        uid: `calendar_event-${ev._id.toString()}`,
+                        reminderMinutes: ev.reminderMinutes || 15
                     });
                 } catch { /* ignore */ }
             }
@@ -298,17 +354,31 @@ router.post('/', protect, async (req, res) => {
             return res.status(400).json({ message: 'title and startAt are required' });
         }
         const startAt = new Date(body.startAt);
-        const endAt = body.endAt ? new Date(body.endAt) : new Date(startAt.getTime() + (body.durationMinutes || 30) * 60000);
+        let endAt = body.endAt ? new Date(body.endAt) : new Date(startAt.getTime() + (body.durationMinutes || 30) * 60000);
+        if (Number.isNaN(endAt.getTime()) || endAt.getTime() <= startAt.getTime()) {
+            endAt = new Date(startAt.getTime() + (body.durationMinutes || 30) * 60000);
+        }
+
+        const rawClientMode = body.clientMode || (body.clientId ? 'existing' : 'none');
+        const clientMode = ['none', 'existing', 'new'].includes(rawClientMode) ? rawClientMode : 'none';
+        const effectiveClientId = clientMode === 'existing' ? String(body.clientId || '') : '';
 
         let clientName = body.clientName || '';
-        if (body.clientId && !clientName) {
-            const c = await Client.findById(body.clientId).select('name company').lean();
+        if (effectiveClientId && !clientName) {
+            const c = await Client.findById(effectiveClientId).select('name company').lean();
             if (c) clientName = c.company || c.name || '';
         }
 
+        const rawAttendeeIds = Array.isArray(body.attendeeIds)
+            ? body.attendeeIds
+            : Array.isArray(body.notifyUserIds)
+            ? body.notifyUserIds
+            : [];
+        const cleanAttendeeIds = Array.from(new Set(rawAttendeeIds.map((x) => String(x || '').trim()).filter(Boolean)));
+
         let attendeeNames = body.attendeeNames || [];
-        if (Array.isArray(body.attendeeIds) && body.attendeeIds.length && !attendeeNames.length) {
-            const users = await User.find({ _id: { $in: body.attendeeIds } }).select('name');
+        if (cleanAttendeeIds.length && !attendeeNames.length) {
+            const users = await User.find({ _id: { $in: cleanAttendeeIds } }).select('name');
             attendeeNames = users.map(u => u.name);
         }
 
@@ -339,6 +409,7 @@ router.post('/', protect, async (req, res) => {
             } catch (lErr) { }
         }
 
+        const normalizedExternalEmails = normalizeEmails(body.externalEmails || body.guestEmails || []);
         const event = await CalendarEvent.create({
             title: body.title,
             description: body.description || '',
@@ -351,9 +422,11 @@ router.post('/', protect, async (req, res) => {
             ownerName,
             createdBy: userId(req),
             createdByName: req.user.name,
-            attendeeIds: body.attendeeIds || [],
+            attendeeIds: cleanAttendeeIds,
             attendeeNames,
-            clientId: body.clientId || '',
+            externalEmails: normalizedExternalEmails,
+            clientMode,
+            clientId: effectiveClientId,
             clientName,
             leadId: body.leadId || '',
             leadName: body.leadName || '',
@@ -366,21 +439,71 @@ router.post('/', protect, async (req, res) => {
             notes: body.notes || ''
         });
 
-        // Notify attendees
-        for (const aid of event.attendeeIds || []) {
-            if (aid === userId(req)) continue;
-            try {
-                await Notification.create({
-                    userId: aid,
-                    title: 'New calendar event',
-                    message: `${req.user.name} invited you: ${event.title}`,
-                    type: 'calendar_invite',
-                    relatedId: event._id.toString()
-                });
-            } catch { /* ignore */ }
+        // Sync to Google Calendar, dispatch real-time notifications & send SMTP emails + .ics
+        let deliverySummary = null;
+        try {
+            deliverySummary = await syncAndNotifyEvent({
+                kind: 'calendar_event',
+                action: 'created',
+                recordId: event._id.toString(),
+                title: event.title,
+                description: event.description || event.notes || '',
+                startAt: event.startAt,
+                endAt: event.endAt,
+                allDay: Boolean(event.allDay),
+                location: event.location || '',
+                meetingLink: event.meetingLink || '',
+                reminderMinutes: event.reminderMinutes || 15,
+                ownerId: event.ownerId,
+                ownerName: event.ownerName,
+                clientId: event.clientId,
+                clientName: event.clientName,
+                leadId: event.leadId,
+                attendeeIds: event.attendeeIds || [],
+                externalEmails: normalizedExternalEmails,
+                actorUser: req.user,
+                generateMeetLink: Boolean(body.generateMeetLink)
+            });
+
+            let needsSave = false;
+            if (deliverySummary.googleEventId) {
+                event.googleEventId = deliverySummary.googleEventId;
+                needsSave = true;
+            }
+            if (deliverySummary.googleWorkspaceEventId) {
+                event.googleWorkspaceEventId = deliverySummary.googleWorkspaceEventId;
+                needsSave = true;
+            }
+            if (deliverySummary.googleCalendarLink) {
+                event.googleCalendarLink = deliverySummary.googleCalendarLink;
+                needsSave = true;
+            }
+            if (!event.meetingLink && deliverySummary.meetingLink) {
+                event.meetingLink = deliverySummary.meetingLink;
+                needsSave = true;
+            }
+            if (deliverySummary.googleSynced) {
+                event.googleSyncedAt = new Date();
+                event.googleSyncError = '';
+                needsSave = true;
+            } else if (deliverySummary.googleSyncError) {
+                event.googleSyncError = deliverySummary.googleSyncError;
+                needsSave = true;
+            }
+            if (deliverySummary.emailResult?.sent) {
+                event.emailNotifiedAt = new Date();
+                needsSave = true;
+            }
+            if (needsSave) {
+                await event.save();
+            }
+        } catch (syncErr) {
+            console.error('[Calendar POST sync/notify]', syncErr.message);
         }
 
-        res.status(201).json(event);
+        const out = event.toObject();
+        out._deliverySummary = deliverySummary;
+        res.status(201).json(out);
     } catch (err) {
         res.status(400).json({ message: err.message });
     }
@@ -404,6 +527,8 @@ router.put('/:id', protect, async (req, res) => {
             if (!lead.reminder) {
                 lead.reminder = { completed: false, tone: 'default' };
             }
+
+            const prevFuDate = lead.reminder?.date ? new Date(lead.reminder.date).getTime() : 0;
 
             if (req.body.status === 'completed') {
                 lead.reminder.completed = true;
@@ -429,6 +554,42 @@ router.put('/:id', protect, async (req, res) => {
             }
 
             await lead.save();
+
+            const fuIsCompleted = Boolean(req.body.status === 'completed' || lead.reminder?.completed);
+            const fuTimeChanged = Boolean(
+                req.body.startAt && lead.reminder?.date && new Date(lead.reminder.date).getTime() !== prevFuDate
+            );
+            const fuAction = fuIsCompleted ? 'completed' : fuTimeChanged ? 'rescheduled' : 'updated';
+
+            if (lead.reminder?.date && (req.body.startAt || req.body.status === 'scheduled' || req.body.status === 'completed')) {
+                try {
+                    const syncRes = await syncAndNotifyEvent({
+                        kind: 'lead_followup',
+                        action: fuAction,
+                        statusOverride: fuIsCompleted ? 'completed' : 'scheduled',
+                        recordId: lead._id.toString(),
+                        title: `Follow-up: ${lead.company || lead.name}`,
+                        description: lead.lastNote || '',
+                        startAt: lead.reminder.date,
+                        endAt: new Date(new Date(lead.reminder.date).getTime() + 30 * 60000),
+                        ownerId: lead.assignedTo || '',
+                        ownerName: lead.assignedToName || '',
+                        clientName: lead.company || lead.name,
+                        leadId: lead._id.toString(),
+                        externalEmails: req.body.externalEmails || [],
+                        existingGoogleEventId: lead.reminder.googleReminderEventId || '',
+                        existingGoogleWorkspaceEventId: lead.reminder.googleWorkspaceEventId || '',
+                        actorUser: req.user
+                    });
+                    if (syncRes.googleSynced) {
+                        lead.reminder.googleReminderEventId = syncRes.googleEventId || lead.reminder.googleReminderEventId;
+                        lead.reminder.googleWorkspaceEventId = syncRes.googleWorkspaceEventId || lead.reminder.googleWorkspaceEventId;
+                        lead.reminder.googleCalendarLink = syncRes.googleCalendarLink || lead.reminder.googleCalendarLink;
+                        await lead.save();
+                    }
+                } catch (sErr) { console.error('[Calendar fu- PUT sync]', sErr.message); }
+            }
+
             return res.json({ message: 'Follow-up updated successfully', leadId: lead._id });
         }
 
@@ -437,10 +598,54 @@ router.put('/:id', protect, async (req, res) => {
             const smId = id.replace('sm-', '');
             const sm = await SalesMeeting.findById(smId);
             if (!sm) return res.status(404).json({ message: 'Meeting not found' });
+            const prevScheduledAt = sm.scheduledAt ? new Date(sm.scheduledAt).getTime() : 0;
             if (req.body.status) sm.status = req.body.status;
             if (req.body.startAt) sm.scheduledAt = new Date(req.body.startAt);
             if (req.body.notes) sm.notes = req.body.notes;
+            if (req.body.externalEmails) sm.guestEmails = normalizeEmails(req.body.externalEmails);
             await sm.save();
+
+            try {
+                const smTimeChanged = Boolean(req.body.startAt && sm.scheduledAt && new Date(sm.scheduledAt).getTime() !== prevScheduledAt);
+                const actionType =
+                    sm.status === 'cancelled'
+                        ? 'cancelled'
+                        : sm.status === 'completed'
+                        ? 'completed'
+                        : sm.status === 'no_show'
+                        ? 'no_show'
+                        : sm.status === 'rescheduled' || smTimeChanged
+                        ? 'rescheduled'
+                        : 'updated';
+                const syncRes = await syncAndNotifyEvent({
+                    kind: 'sales_meeting',
+                    action: actionType,
+                    statusOverride: sm.status === 'completed' ? 'completed' : sm.status === 'cancelled' ? 'cancelled' : 'scheduled',
+                    recordId: sm._id.toString(),
+                    title: sm.title,
+                    description: sm.notes || '',
+                    startAt: sm.scheduledAt,
+                    endAt: sm.endedAt || new Date(new Date(sm.scheduledAt).getTime() + (sm.durationMinutes || 30) * 60000),
+                    meetingLink: sm.meetingLink || '',
+                    ownerId: sm.ownerId ? sm.ownerId.toString() : '',
+                    ownerName: sm.ownerName,
+                    clientName: sm.company || sm.leadName || '',
+                    leadId: sm.leadId ? sm.leadId.toString() : '',
+                    externalEmails: sm.guestEmails || [],
+                    existingGoogleEventId: sm.googleEventId || '',
+                    existingGoogleWorkspaceEventId: sm.googleWorkspaceEventId || '',
+                    actorUser: req.user
+                });
+                if (syncRes.googleSynced) {
+                    sm.googleEventId = syncRes.googleEventId || sm.googleEventId;
+                    sm.googleWorkspaceEventId = syncRes.googleWorkspaceEventId || sm.googleWorkspaceEventId;
+                    sm.googleCalendarLink = syncRes.googleCalendarLink || sm.googleCalendarLink;
+                    if (!sm.meetingLink && syncRes.meetingLink) sm.meetingLink = syncRes.meetingLink;
+                    sm.googleSyncedAt = new Date();
+                    await sm.save();
+                }
+            } catch (sErr) { console.error('[Calendar sm- PUT sync]', sErr.message); }
+
             return res.json(sm);
         }
 
@@ -453,7 +658,7 @@ router.put('/:id', protect, async (req, res) => {
 
         const allowed = [
             'title', 'description', 'startAt', 'endAt', 'allDay', 'type', 'status',
-            'attendeeIds', 'attendeeNames', 'clientId', 'clientName', 'leadId', 'leadName',
+            'attendeeIds', 'attendeeNames', 'externalEmails', 'clientMode', 'clientId', 'clientName', 'leadId', 'leadName',
             'projectId', 'projectName', 'location', 'meetingLink', 'color',
             'reminderMinutes', 'notes', 'ownerId', 'ownerName'
         ];
@@ -461,8 +666,32 @@ router.put('/:id', protect, async (req, res) => {
         allowed.forEach(k => {
             if (req.body[k] !== undefined) patch[k] = req.body[k];
         });
+        if (patch.clientMode === 'new' || patch.clientMode === 'none') {
+            patch.clientId = '';
+        }
+        if (patch.clientId && !patch.clientName) {
+            const c = await Client.findById(patch.clientId).select('name company').lean();
+            if (c) patch.clientName = c.company || c.name || '';
+        }
+        if (Array.isArray(patch.attendeeIds)) {
+            patch.attendeeIds = Array.from(new Set(patch.attendeeIds.map((x) => String(x || '').trim()).filter(Boolean)));
+            if (!req.body.attendeeNames) {
+                const uDocs = await User.find({ _id: { $in: patch.attendeeIds } }).select('name').lean();
+                patch.attendeeNames = uDocs.map(u => u.name);
+            }
+        }
+        if (patch.externalEmails !== undefined) {
+            patch.externalEmails = normalizeEmails(patch.externalEmails);
+        }
+        const prevStartMs = ev.startAt ? new Date(ev.startAt).getTime() : 0;
+        const prevEndMs = ev.endAt ? new Date(ev.endAt).getTime() : 0;
         if (patch.startAt) patch.startAt = new Date(patch.startAt);
         if (patch.endAt) patch.endAt = new Date(patch.endAt);
+        const nextStart = patch.startAt || ev.startAt;
+        const nextEnd = patch.endAt || ev.endAt;
+        if (nextStart && (!nextEnd || nextEnd.getTime() <= nextStart.getTime())) {
+            patch.endAt = new Date(nextStart.getTime() + 30 * 60000);
+        }
         patch.updatedAt = new Date();
         Object.assign(ev, patch);
         if (req.body.startAt || req.body.reminderMinutes != null) {
@@ -470,6 +699,58 @@ router.put('/:id', protect, async (req, res) => {
             ev.markModified('reminderSentAt');
         }
         await ev.save();
+
+        try {
+            const startChanged = Boolean(ev.startAt && new Date(ev.startAt).getTime() !== prevStartMs);
+            const endChanged = Boolean(ev.endAt && new Date(ev.endAt).getTime() !== prevEndMs);
+            const actionType =
+                ev.status === 'cancelled'
+                    ? 'cancelled'
+                    : ev.status === 'completed'
+                    ? 'completed'
+                    : ev.status === 'no_show'
+                    ? 'no_show'
+                    : startChanged || endChanged
+                    ? 'rescheduled'
+                    : 'updated';
+            const syncRes = await syncAndNotifyEvent({
+                kind: 'calendar_event',
+                action: actionType,
+                statusOverride: ev.status === 'completed' ? 'completed' : ev.status === 'cancelled' ? 'cancelled' : 'scheduled',
+                recordId: ev._id.toString(),
+                title: ev.title,
+                description: ev.description || ev.notes || '',
+                startAt: ev.startAt,
+                endAt: ev.endAt,
+                allDay: Boolean(ev.allDay),
+                location: ev.location || '',
+                meetingLink: ev.meetingLink || '',
+                reminderMinutes: ev.reminderMinutes || 15,
+                ownerId: ev.ownerId,
+                ownerName: ev.ownerName,
+                clientId: ev.clientId,
+                clientName: ev.clientName,
+                leadId: ev.leadId,
+                attendeeIds: ev.attendeeIds || [],
+                externalEmails: ev.externalEmails || [],
+                existingGoogleEventId: ev.googleEventId || '',
+                existingGoogleWorkspaceEventId: ev.googleWorkspaceEventId || '',
+                actorUser: req.user,
+                generateMeetLink: Boolean(req.body.generateMeetLink)
+            });
+            if (syncRes.googleSynced) {
+                ev.googleEventId = syncRes.googleEventId || ev.googleEventId;
+                ev.googleWorkspaceEventId = syncRes.googleWorkspaceEventId || ev.googleWorkspaceEventId;
+                ev.googleCalendarLink = syncRes.googleCalendarLink || ev.googleCalendarLink;
+                if (!ev.meetingLink && syncRes.meetingLink) ev.meetingLink = syncRes.meetingLink;
+                ev.googleSyncedAt = new Date();
+                ev.googleSyncError = '';
+                await ev.save();
+            }
+        } catch (syncErr) {
+            console.error('[Calendar PUT sync]', syncErr.message);
+        }
+
         res.json(ev);
     } catch (err) {
         res.status(400).json({ message: err.message });
@@ -490,11 +771,32 @@ router.delete('/:id', protect, async (req, res) => {
             const canEdit = isAdmin(req) || String(lead.assignedTo || '') === uid || String(lead.createdBy || '') === uid;
             if (!canEdit) return res.status(403).json({ message: 'Not authorized' });
 
+            const prevDate = lead.reminder?.date;
             if (lead.reminder) {
                 lead.reminder.date = null;
                 lead.reminder.completed = true;
             }
             await lead.save();
+
+            if (prevDate && (lead.reminder?.googleReminderEventId || lead.reminder?.googleWorkspaceEventId)) {
+                try {
+                    await syncAndNotifyEvent({
+                        kind: 'lead_followup',
+                        action: 'cancelled',
+                        recordId: lead._id.toString(),
+                        title: `Follow-up: ${lead.company || lead.name}`,
+                        startAt: prevDate,
+                        ownerId: lead.assignedTo || '',
+                        ownerName: lead.assignedToName || '',
+                        clientName: lead.company || lead.name,
+                        leadId: lead._id.toString(),
+                        existingGoogleEventId: lead.reminder?.googleReminderEventId || '',
+                        existingGoogleWorkspaceEventId: lead.reminder?.googleWorkspaceEventId || '',
+                        actorUser: req.user
+                    });
+                } catch { /* ignore */ }
+            }
+
             return res.json({ message: 'Follow-up cancelled' });
         }
 
@@ -505,6 +807,25 @@ router.delete('/:id', protect, async (req, res) => {
             if (!sm) return res.status(404).json({ message: 'Meeting not found' });
             sm.status = 'cancelled';
             await sm.save();
+
+            try {
+                await syncAndNotifyEvent({
+                    kind: 'sales_meeting',
+                    action: 'cancelled',
+                    recordId: sm._id.toString(),
+                    title: sm.title,
+                    startAt: sm.scheduledAt,
+                    ownerId: sm.ownerId ? sm.ownerId.toString() : '',
+                    ownerName: sm.ownerName,
+                    clientName: sm.company || sm.leadName || '',
+                    leadId: sm.leadId ? sm.leadId.toString() : '',
+                    externalEmails: sm.guestEmails || [],
+                    existingGoogleEventId: sm.googleEventId || '',
+                    existingGoogleWorkspaceEventId: sm.googleWorkspaceEventId || '',
+                    actorUser: req.user
+                });
+            } catch { /* ignore */ }
+
             return res.json({ message: 'Meeting cancelled' });
         }
 
@@ -517,6 +838,29 @@ router.delete('/:id', protect, async (req, res) => {
         ev.status = 'cancelled';
         ev.updatedAt = new Date();
         await ev.save();
+
+        try {
+            await syncAndNotifyEvent({
+                kind: 'calendar_event',
+                action: 'cancelled',
+                recordId: ev._id.toString(),
+                title: ev.title,
+                description: ev.description || ev.notes || '',
+                startAt: ev.startAt,
+                endAt: ev.endAt,
+                ownerId: ev.ownerId,
+                ownerName: ev.ownerName,
+                clientId: ev.clientId,
+                clientName: ev.clientName,
+                leadId: ev.leadId,
+                attendeeIds: ev.attendeeIds || [],
+                externalEmails: ev.externalEmails || [],
+                existingGoogleEventId: ev.googleEventId || '',
+                existingGoogleWorkspaceEventId: ev.googleWorkspaceEventId || '',
+                actorUser: req.user
+            });
+        } catch { /* ignore */ }
+
         res.json({ message: 'Cancelled', event: ev });
     } catch (err) {
         res.status(500).json({ message: err.message });

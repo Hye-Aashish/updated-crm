@@ -33,6 +33,7 @@ import { DayAgentCallingSection } from '@/components/dashboard/day-wise-agent-ca
 import { SalesFilterBar, type SalesFilterState } from '@/components/dashboard/sales-filter-bar'
 import { SalesKpiCards } from '@/components/dashboard/sales-kpi-cards'
 import { SalesCalendar } from '@/components/dashboard/sales-calendar'
+import { LeadCallTrackingTab } from '@/components/dashboard/lead-call-tracking-tab'
 
 export function SalesDashboardPage() {
     const navigate = useNavigate()
@@ -55,6 +56,7 @@ export function SalesDashboardPage() {
     const [analyticsOverview, setAnalyticsOverview] = useState<any>(null)
     const [searchQuery, setSearchQuery] = useState<string>('')
     const [isPerformanceModalOpen, setIsPerformanceModalOpen] = useState(false)
+    const [activeDashboardTab, setActiveDashboardTab] = useState<'overview' | 'lead_tracking'>('overview')
 
     useEffect(() => {
         api.get('/leads/stages').then(res => {
@@ -215,6 +217,59 @@ export function SalesDashboardPage() {
                 <div className="absolute right-0 top-0 h-48 w-48 bg-primary/20 blur-3xl rounded-full pointer-events-none" />
                 <div className="absolute left-1/4 bottom-0 h-32 w-32 bg-indigo-500/20 blur-3xl rounded-full pointer-events-none" />
             </div>
+
+            {/* Sales Dashboard Dedicated Section Tabs */}
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-muted/30 p-1.5 rounded-2xl border border-border/50">
+                <div className="inline-flex rounded-xl bg-background/90 p-1 border border-border/40 shadow-2xs gap-1">
+                    <button
+                        type="button"
+                        onClick={() => setActiveDashboardTab('overview')}
+                        className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+                            activeDashboardTab === 'overview'
+                                ? 'bg-primary text-primary-foreground shadow-sm'
+                                : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
+                        }`}
+                    >
+                        <BarChart3 className="h-3.5 w-3.5" />
+                        <span>Sales Overview</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setActiveDashboardTab('lead_tracking')}
+                        className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+                            activeDashboardTab === 'lead_tracking'
+                                ? 'bg-indigo-600 text-white shadow-sm'
+                                : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
+                        }`}
+                    >
+                        <PhoneCall className="h-3.5 w-3.5" />
+                        <span>Leads Call &amp; Follow-up Tracking</span>
+                        <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-extrabold ${
+                            activeDashboardTab === 'lead_tracking'
+                                ? 'bg-white/20 text-white'
+                                : 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                        }`}>
+                            {summary?.totalLeads ?? 0}
+                        </span>
+                    </button>
+                </div>
+                <span className="text-[11px] font-semibold text-muted-foreground px-2">
+                    {activeDashboardTab === 'lead_tracking'
+                        ? 'Day-wise call counts (3x/4x+), follow-up gaps, never-called leads & telecaller accountability'
+                        : 'Live revenue, agent leaderboard, conversion funnel & calling agenda'}
+                </span>
+            </div>
+
+            {activeDashboardTab === 'lead_tracking' ? (
+                <LeadCallTrackingTab
+                    agents={data?.allAgents || data?.agents || []}
+                    selectedAgentId={filters.selectedAgent}
+                    leadSource={filters.leadSource}
+                    pipelineStage={filters.pipelineStage}
+                    isPersonalView={isPersonal}
+                />
+            ) : (
+                <>
 
             {/* Custom Date Range & Dimensional Filter Bar */}
             <SalesFilterBar
@@ -660,6 +715,8 @@ export function SalesDashboardPage() {
                 onSelectAgentForKanban={(ag) => navigate('/leads')}
                 isPersonalView={isPersonal}
             />
+                </>
+            )}
 
             {/* Performance Modal */}
             <TelecallerPerformanceDialog

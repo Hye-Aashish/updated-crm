@@ -5,6 +5,7 @@ const Task = require('../models/Task');
 const Project = require('../models/Project');
 const { protect, authorize, checkPermission } = require('../middleware/authMiddleware');
 const { assertProjectAccess } = require('../utils/assertAccess');
+const { syncTaskToGoogle, cancelTaskFromGoogle } = require('../services/crmCalendarSync');
 
 const normalizeTaskRole = (role) => String(role || '').trim().toLowerCase();
 
@@ -125,6 +126,7 @@ router.post('/:id/subtasks', protect, async (req, res) => {
             creatorId: req.user._id.toString(),
             checklist: []
         });
+        void syncTaskToGoogle(sub, req.user, 'created').catch(() => {});
         res.status(201).json(sub);
     } catch (err) {
         res.status(400).json({ message: err.message });
@@ -445,6 +447,7 @@ router.post('/', protect, async (req, res) => {
 
         // Trigger Notification for assignee
         await notifyTaskAssignee(newTask, req.user, false);
+        void syncTaskToGoogle(newTask, req.user, 'created').catch(() => {});
 
         res.status(201).json(newTask);
     } catch (err) {
@@ -618,6 +621,7 @@ router.put('/:id', protect, async (req, res) => {
         if (safeUpdate.assigneeId && String(safeUpdate.assigneeId) !== String(task.assigneeId || '')) {
             await notifyTaskAssignee(updatedTask, req.user, true);
         }
+        void syncTaskToGoogle(updatedTask, req.user, 'updated').catch(() => {});
 
         // @mentions in description → in-app notifications
         try {
@@ -705,6 +709,7 @@ router.delete('/:id', protect, async (req, res) => {
         await Task.findByIdAndDelete(req.params.id);
         // Recalculate progress for the project
         await updateProjectProgress(task.projectId);
+        void cancelTaskFromGoogle(req.params.id, req.user).catch(() => {});
 
         res.json({ message: 'Task deleted' });
     } catch (err) {

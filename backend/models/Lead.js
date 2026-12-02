@@ -28,7 +28,10 @@ const leadSchema = new mongoose.Schema({
         tone: { type: String, default: 'default' },
         completed: { type: Boolean, default: false },
         reminderMinutes: Number,
-        sentReminders: [{ type: String }]
+        sentReminders: [{ type: String }],
+        googleReminderEventId: { type: String, default: '' },
+        googleWorkspaceEventId: { type: String, default: '' },
+        googleCalendarLink: { type: String, default: '' }
     },
     lastFollowUpDate: Date,
     lastFollowUpOutcome: String,

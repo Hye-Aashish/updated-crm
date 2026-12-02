@@ -26,7 +26,9 @@ const calendarEventSchema = new mongoose.Schema({
     // Who else is invited
     attendeeIds: [{ type: String }],
     attendeeNames: [{ type: String }],
+    externalEmails: [{ type: String, trim: true, lowercase: true }],
     // Client / lead context
+    clientMode: { type: String, enum: ['none', 'existing', 'new'], default: 'none' },
     clientId: { type: String, index: true },
     clientName: { type: String, default: '' },
     leadId: { type: String },
@@ -37,9 +39,16 @@ const calendarEventSchema = new mongoose.Schema({
     location: { type: String, default: '' },
     meetingLink: { type: String, default: '' },
     color: { type: String, default: '#3A6FF8' },
+    // Google Calendar Sync metadata
+    googleEventId: { type: String, default: '' },
+    googleWorkspaceEventId: { type: String, default: '' },
+    googleCalendarLink: { type: String, default: '' },
+    googleSyncedAt: { type: Date },
+    googleSyncError: { type: String, default: '' },
     // Reminder: minutes before start
     reminderMinutes: { type: Number, default: 15 },
     reminderSentAt: { type: Date },
+    emailNotifiedAt: { type: Date },
     notes: { type: String, default: '' },
     createdAt: { type: Date, default: Date.now },
     updatedAt: { type: Date, default: Date.now }

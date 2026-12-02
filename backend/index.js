@@ -54,6 +54,8 @@ const io = new Server(server, {
 require('./socket/chatSocket')(io);
 require('./socket/projectChatSocket')(io);
 require('./socket/monitoringSocket')(io);
+require('./utils/realtimeNotifier').registerUserNotificationSocket(io);
+app.set('io', io);
 
 // Initialize Cron Jobs
 require('./services/cronService');
@@ -219,6 +221,7 @@ const routes = {
     'vendor-bills': require('./routes/vendorBillRoutes'),
     'finance-reports': require('./routes/financeReportRoutes'),
     calendar: require('./routes/calendarRoutes'),
+    'google-calendar': require('./routes/googleCalendarRoutes'),
     'work-audit': require('./routes/workAuditRoutes'),
     profitability: require('./routes/profitabilityRoutes'),
     retainers: require('./routes/retainerRoutes'),

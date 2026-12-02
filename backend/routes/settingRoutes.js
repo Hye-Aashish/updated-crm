@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const Setting = require('../models/Setting');
 const { protect, authorize, clearPermissionCache } = require('../middleware/authMiddleware');
+const { encryptSecret, decryptSecret } = require('../utils/securityHelpers');
 
 const defaultRoles = [
     {
@@ -371,7 +372,24 @@ router.get('/', protect, async (req, res) => {
 
         const userRole = req.user.role;
         if (userRole === 'admin' || userRole === 'owner') {
-            return res.json(settings);
+            const adminSettings = settings.toObject();
+            const gc = { ...(adminSettings.googleCalendar || {}) };
+            if (!gc.clientId && process.env.GOOGLE_CLIENT_ID) {
+                gc.clientId = process.env.GOOGLE_CLIENT_ID;
+            }
+            if (gc.clientSecret) {
+                const rawSecret = decryptSecret(gc.clientSecret);
+                gc.hasClientSecret = Boolean(rawSecret);
+                gc.clientSecret = rawSecret ? '••••••••' : '';
+            } else if (process.env.GOOGLE_CLIENT_SECRET) {
+                gc.hasClientSecret = true;
+                gc.clientSecret = '••••••••';
+            }
+            if (!gc.redirectUri && process.env.GOOGLE_REDIRECT_URI) {
+                gc.redirectUri = process.env.GOOGLE_REDIRECT_URI;
+            }
+            adminSettings.googleCalendar = gc;
+            return res.json(adminSettings);
         }
 
         // For non-admin, filter out ALL sensitive data
@@ -398,6 +416,7 @@ router.get('/', protect, async (req, res) => {
         delete publicSettings.apiKeys;
         delete publicSettings.whatsappSettings;
         delete publicSettings.emailSettings;
+        delete publicSettings.googleCalendar;
         if (publicSettings.billing) {
             delete publicSettings.billing.razorpayKey;
             delete publicSettings.billing.razorpaySecret;
@@ -459,11 +478,53 @@ router.put('/', protect, authorize('admin', 'owner'), async (req, res) => {
             const current = settings.whatsappSettings ? settings.whatsappSettings.toObject() : {};
             settings.whatsappSettings = { ...current, ...req.body.whatsappSettings };
         }
+        if (req.body.googleCalendar) {
+            const current = settings.googleCalendar ? settings.googleCalendar.toObject() : {};
+            const incoming = { ...req.body.googleCalendar };
+            if (incoming.clientSecret === '••••••••' || incoming.clientSecret === undefined || incoming.clientSecret === '') {
+                incoming.clientSecret = current.clientSecret || '';
+            } else {
+                incoming.clientSecret = encryptSecret(String(incoming.clientSecret).trim());
+            }
+            if (Array.isArray(incoming.notifyAdminEmails)) {
+                incoming.notifyAdminEmails = Array.from(
+                    new Set(incoming.notifyAdminEmails.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean))
+                );
+            }
+            if (Array.isArray(incoming.employeeNotificationRules)) {
+                const allowedCats = new Set(['meetings', 'followups', 'projects', 'tasks', 'billing_assets']);
+                const cleaned = new Map();
+                incoming.employeeNotificationRules.forEach((rule) => {
+                    const uid = String(rule?.userId || '').trim();
+                    if (!uid) return;
+                    const cats = Array.isArray(rule.categories)
+                        ? Array.from(new Set(rule.categories.map((c) => String(c || '').trim()).filter((c) => allowedCats.has(c))))
+                        : [];
+                    cleaned.set(uid, {
+                        userId: uid,
+                        notifyAll: Boolean(rule.notifyAll),
+                        categories: cats
+                    });
+                });
+                incoming.employeeNotificationRules = Array.from(cleaned.values());
+            }
+            if (incoming.notifyAllEmployeesWithEmail !== undefined) {
+                incoming.notifyAllEmployeesWithEmail = Boolean(incoming.notifyAllEmployeesWithEmail);
+            }
+            delete incoming.hasClientSecret;
+            settings.googleCalendar = { ...current, ...incoming };
+            settings.markModified('googleCalendar');
+        }
 
         settings.updatedAt = Date.now();
         const updated = await settings.save();
         clearPermissionCache(); // Bust the cache so new permissions take effect immediately
-        res.json(updated);
+        const updatedObj = updated.toObject();
+        if (updatedObj.googleCalendar?.clientSecret) {
+            updatedObj.googleCalendar.hasClientSecret = true;
+            updatedObj.googleCalendar.clientSecret = '••••••••';
+        }
+        res.json(updatedObj);
     } catch (err) {
         res.status(500).json({ message: err.message });
     }

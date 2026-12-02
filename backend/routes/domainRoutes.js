@@ -5,6 +5,7 @@ const Domain = require('../models/Domain');
 const Invoice = require('../models/Invoice');
 const { protect, checkPermission } = require('../middleware/authMiddleware');
 const { applyCreatorScope, assertCreatorAccess } = require('../utils/dataScope');
+const { syncDomainToGoogle, cancelDomainFromGoogle } = require('../services/crmCalendarSync');
 
 // Helper: generate next invoice number
 const getNextInvoiceNumber = async () => {
@@ -104,6 +105,7 @@ router.post('/', protect, checkPermission('domains', 'create'), async (req, res,
             .populate('projectId', 'name status')
             .populate('clientId', 'name email company');
 
+        void syncDomainToGoogle(populated, req.user, 'created').catch(() => {});
         return res.status(201).json(populated);
     } catch (err) {
         if (err.name === 'ValidationError') {
@@ -160,6 +162,7 @@ router.put('/:id', protect, checkPermission('domains', 'edit'), async (req, res,
             .populate('clientId', 'name email company')
             .populate('invoices', 'invoiceNumber total status date');
         if (!updated) return res.status(404).json({ message: 'Record not found' });
+        void syncDomainToGoogle(updated, req.user, 'updated').catch(() => {});
         res.json(updated);
     } catch (err) {
         next(err);
@@ -177,6 +180,7 @@ router.delete('/:id', protect, checkPermission('domains', 'delete'), async (req,
         const access = await assertCreatorAccess(req.user, existing, 'domains');
         if (!access.ok) return res.status(access.status).json({ message: access.message });
         await Domain.findByIdAndDelete(req.params.id);
+        void cancelDomainFromGoogle(req.params.id, req.user).catch(() => {});
         res.json({ message: 'Record deleted successfully' });
     } catch (err) {
         next(err);
@@ -294,6 +298,7 @@ router.post('/:id/renew', protect, checkPermission('domains', 'edit'), async (re
         domainRecord.amount = renewalAmount; // Update the main current tracked amount
 
         const updated = await domainRecord.save();
+        void syncDomainToGoogle(updated, req.user, 'updated').catch(() => {});
         res.json({ message: 'Successfully renewed', record: updated });
     } catch (err) {
         next(err);

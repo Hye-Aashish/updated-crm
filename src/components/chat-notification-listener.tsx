@@ -81,6 +81,41 @@ export function ChatNotificationListener() {
             }
         });
 
+        // Real-time CRM Calendar / Meeting / Notification Alerts
+        socket.on('notification_received', (notif: any) => {
+            if (!notif) return;
+            const store = useAppStore.getState();
+            const existingIds = new Set((store.notifications || []).map((n: any) => String(n.id || n._id || '')));
+            const incomingId = String(notif.id || notif._id || '');
+            if (incomingId && !existingIds.has(incomingId)) {
+                store.addNotification({
+                    id: incomingId,
+                    title: notif.title || 'Notification',
+                    message: notif.message || '',
+                    read: Boolean(notif.read),
+                    link: notif.link,
+                    createdAt: notif.createdAt ? new Date(notif.createdAt) : new Date()
+                });
+            }
+
+            playMessageSound();
+            toast({
+                title: `📅 ${notif.title || 'New Notification'}`,
+                description: notif.message || '',
+                duration: 6000
+            });
+            void showDesktopNotification({
+                title: notif.title || 'NEXCRM Alert',
+                body: notif.message || '',
+                tag: `notif-${incomingId || Date.now()}`,
+            });
+        });
+
+        // Real-time Calendar Refresh Trigger
+        socket.on('calendar_event_updated', (payload: any) => {
+            window.dispatchEvent(new CustomEvent('nexcrm:calendar-updated', { detail: payload || {} }));
+        });
+
         return () => {
             socket.disconnect();
         };

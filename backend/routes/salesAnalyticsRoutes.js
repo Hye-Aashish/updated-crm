@@ -11,12 +11,14 @@ const SalesMeeting = require('../models/SalesMeeting');
 const SalesTarget = require('../models/SalesTarget');
 const SalesActivityAudit = require('../models/SalesActivityAudit');
 const Setting = require('../models/Setting');
+const { normalizeEmails, syncAndNotifyEvent } = require('../services/googleCalendarService');
 
 const {
     resolveDateRange,
     formatDuration,
     resolveAuthorizedAgents,
-    calculateOverviewKPIs
+    calculateOverviewKPIs,
+    buildLeadCallTrackingReport
 } = require('../services/salesAnalyticsService');
 
 // ── GET /overview — Complete Dashboard KPIs for custom date ranges ──────────
@@ -200,11 +202,43 @@ router.post('/calls', protect, async (req, res) => {
                 createdBy: agentId,
                 title: meetingTitle || `Sales Discovery - ${lead.name}`,
                 scheduledAt: new Date(meetingScheduledAt),
+                guestEmails: normalizeEmails(req.body.guestEmails || req.body.externalEmails || []),
+                meetingLink: req.body.meetingLink || '',
                 status: 'scheduled',
                 sourceCallId: newCallLog._id
             });
             await meeting.save();
             newCallLog.meetingId = meeting._id;
+
+            try {
+                const syncRes = await syncAndNotifyEvent({
+                    kind: 'sales_meeting',
+                    action: 'created',
+                    recordId: meeting._id.toString(),
+                    title: meeting.title,
+                    description: notes || `Sales meeting for lead ${lead.company || lead.name}`,
+                    startAt: meeting.scheduledAt,
+                    endAt: new Date(new Date(meeting.scheduledAt).getTime() + 30 * 60000),
+                    meetingLink: meeting.meetingLink || '',
+                    ownerId: agentId.toString(),
+                    ownerName: agentName,
+                    clientName: lead.company || lead.name,
+                    leadId: lead._id.toString(),
+                    externalEmails: meeting.guestEmails || [],
+                    actorUser: req.user,
+                    generateMeetLink: Boolean(req.body.generateMeetLink)
+                });
+                if (syncRes.googleSynced || syncRes.meetingLink) {
+                    if (syncRes.googleEventId) meeting.googleEventId = syncRes.googleEventId;
+                    if (syncRes.googleWorkspaceEventId) meeting.googleWorkspaceEventId = syncRes.googleWorkspaceEventId;
+                    if (syncRes.googleCalendarLink) meeting.googleCalendarLink = syncRes.googleCalendarLink;
+                    if (!meeting.meetingLink && syncRes.meetingLink) meeting.meetingLink = syncRes.meetingLink;
+                    if (syncRes.googleSynced) meeting.googleSyncedAt = new Date();
+                    await meeting.save();
+                }
+            } catch (syncErr) {
+                console.error('[SalesAnalytics call-log sync]', syncErr.message);
+            }
         }
 
         const savedCall = await newCallLog.save();
@@ -336,13 +370,30 @@ router.get('/calendar', protect, async (req, res) => {
 // ── POST /meetings — Schedule or update a meeting ───────────────────────────
 router.post('/meetings', protect, async (req, res) => {
     try {
-        const { leadId, title, scheduledAt, durationMinutes = 30, meetingType = 'online_demo', notes = '' } = req.body;
+        const {
+            leadId,
+            title,
+            scheduledAt,
+            durationMinutes = 30,
+            meetingType = 'online_demo',
+            notes = '',
+            attendeeIds = [],
+            guestEmails = [],
+            externalEmails = [],
+            meetingLink = '',
+            generateMeetLink = false
+        } = req.body;
         if (!leadId || !scheduledAt) {
             return res.status(400).json({ message: 'leadId and scheduledAt are required.' });
         }
 
         const lead = await Lead.findById(leadId);
         if (!lead) return res.status(404).json({ message: 'Lead not found.' });
+
+        const parsedGuests = normalizeEmails([
+            ...(Array.isArray(guestEmails) ? guestEmails : [guestEmails]),
+            ...(Array.isArray(externalEmails) ? externalEmails : [externalEmails])
+        ]);
 
         const meeting = new SalesMeeting({
             leadId,
@@ -357,10 +408,43 @@ router.post('/meetings', protect, async (req, res) => {
             durationMinutes: parseInt(durationMinutes) || 30,
             meetingType,
             status: 'scheduled',
-            notes
+            notes,
+            guestEmails: parsedGuests,
+            meetingLink: meetingLink || ''
         });
 
         const savedMeeting = await meeting.save();
+
+        try {
+            const syncRes = await syncAndNotifyEvent({
+                kind: 'sales_meeting',
+                action: 'created',
+                recordId: savedMeeting._id.toString(),
+                title: savedMeeting.title,
+                description: savedMeeting.notes || `Meeting with ${lead.company || lead.name}`,
+                startAt: savedMeeting.scheduledAt,
+                endAt: new Date(new Date(savedMeeting.scheduledAt).getTime() + (savedMeeting.durationMinutes || 30) * 60000),
+                meetingLink: savedMeeting.meetingLink || '',
+                ownerId: req.user._id.toString(),
+                ownerName: req.user.name,
+                clientName: lead.company || lead.name,
+                leadId: lead._id.toString(),
+                attendeeIds: Array.isArray(attendeeIds) ? attendeeIds : [],
+                externalEmails: savedMeeting.guestEmails || [],
+                actorUser: req.user,
+                generateMeetLink: Boolean(generateMeetLink)
+            });
+            if (syncRes.googleSynced || syncRes.meetingLink) {
+                if (syncRes.googleEventId) savedMeeting.googleEventId = syncRes.googleEventId;
+                if (syncRes.googleWorkspaceEventId) savedMeeting.googleWorkspaceEventId = syncRes.googleWorkspaceEventId;
+                if (syncRes.googleCalendarLink) savedMeeting.googleCalendarLink = syncRes.googleCalendarLink;
+                if (!savedMeeting.meetingLink && syncRes.meetingLink) savedMeeting.meetingLink = syncRes.meetingLink;
+                if (syncRes.googleSynced) savedMeeting.googleSyncedAt = new Date();
+                await savedMeeting.save();
+            }
+        } catch (syncErr) {
+            console.error('[SalesAnalytics meeting POST sync]', syncErr.message);
+        }
 
         // Audit Trail
         try {
@@ -387,13 +471,21 @@ router.post('/meetings', protect, async (req, res) => {
 // ── PUT /meetings/:id — Status changes (completed, rescheduled, no_show) ────
 router.put('/meetings/:id', protect, async (req, res) => {
     try {
-        const { status, outcome, notes, newScheduledAt, rescheduleReason } = req.body;
+        const { status, outcome, notes, newScheduledAt, rescheduleReason, guestEmails, externalEmails, meetingLink } = req.body;
         const meeting = await SalesMeeting.findById(req.params.id);
         if (!meeting) return res.status(404).json({ message: 'Meeting not found.' });
 
+        const prevScheduledAt = meeting.scheduledAt ? new Date(meeting.scheduledAt).getTime() : 0;
         if (status) meeting.status = status;
         if (outcome) meeting.outcome = outcome;
         if (notes) meeting.notes = notes;
+        if (meetingLink !== undefined) meeting.meetingLink = meetingLink;
+        if (guestEmails !== undefined || externalEmails !== undefined) {
+            meeting.guestEmails = normalizeEmails([
+                ...(Array.isArray(guestEmails) ? guestEmails : [guestEmails]),
+                ...(Array.isArray(externalEmails) ? externalEmails : [externalEmails])
+            ]);
+        }
 
         if (status === 'rescheduled' && newScheduledAt) {
             meeting.rescheduleHistory.push({
@@ -403,10 +495,54 @@ router.put('/meetings/:id', protect, async (req, res) => {
                 rescheduledAt: new Date()
             });
             meeting.scheduledAt = new Date(newScheduledAt);
+            meeting.reminderSentAt = undefined;
         }
 
         meeting.updatedAt = new Date();
         const updated = await meeting.save();
+
+        try {
+            const smTimeChanged = Boolean(updated.scheduledAt && new Date(updated.scheduledAt).getTime() !== prevScheduledAt);
+            const actionType =
+                updated.status === 'cancelled'
+                    ? 'cancelled'
+                    : updated.status === 'completed'
+                    ? 'completed'
+                    : updated.status === 'no_show'
+                    ? 'no_show'
+                    : updated.status === 'rescheduled' || smTimeChanged
+                    ? 'rescheduled'
+                    : 'updated';
+            const syncRes = await syncAndNotifyEvent({
+                kind: 'sales_meeting',
+                action: actionType,
+                statusOverride: updated.status === 'completed' ? 'completed' : updated.status === 'cancelled' ? 'cancelled' : 'scheduled',
+                recordId: updated._id.toString(),
+                title: updated.title,
+                description: updated.notes || '',
+                startAt: updated.scheduledAt,
+                endAt: updated.endedAt || new Date(new Date(updated.scheduledAt).getTime() + (updated.durationMinutes || 30) * 60000),
+                meetingLink: updated.meetingLink || '',
+                ownerId: updated.ownerId ? updated.ownerId.toString() : '',
+                ownerName: updated.ownerName,
+                clientName: updated.company || updated.leadName || '',
+                leadId: updated.leadId ? updated.leadId.toString() : '',
+                externalEmails: updated.guestEmails || [],
+                existingGoogleEventId: updated.googleEventId || '',
+                existingGoogleWorkspaceEventId: updated.googleWorkspaceEventId || '',
+                actorUser: req.user
+            });
+            if (syncRes.googleSynced) {
+                if (syncRes.googleEventId) updated.googleEventId = syncRes.googleEventId;
+                if (syncRes.googleWorkspaceEventId) updated.googleWorkspaceEventId = syncRes.googleWorkspaceEventId;
+                if (syncRes.googleCalendarLink) updated.googleCalendarLink = syncRes.googleCalendarLink;
+                if (!updated.meetingLink && syncRes.meetingLink) updated.meetingLink = syncRes.meetingLink;
+                updated.googleSyncedAt = new Date();
+                await updated.save();
+            }
+        } catch (syncErr) {
+            console.error('[SalesAnalytics meeting PUT sync]', syncErr.message);
+        }
 
         res.json(updated);
     } catch (err) {
@@ -459,6 +595,31 @@ router.post('/targets', protect, authorize('admin', 'owner'), async (req, res) =
         res.status(201).json(saved);
     } catch (err) {
         res.status(400).json({ message: err.message });
+    }
+});
+
+// ── GET /lead-call-tracking — Lead-by-lead call frequency, follow-up & gap tracking ──
+router.get('/lead-call-tracking', protect, async (req, res) => {
+    try {
+        const { date, agentId, agentIds, leadSource, pipelineStage, search } = req.query;
+        const authResolution = await resolveAuthorizedAgents(req.user, agentIds || agentId);
+
+        const report = await buildLeadCallTrackingReport({
+            date,
+            agentIds: authResolution.agentIds,
+            agentNames: authResolution.agentNames,
+            leadSource,
+            pipelineStage,
+            search
+        });
+
+        res.json({
+            ...report,
+            isPersonalView: !authResolution.canViewAll
+        });
+    } catch (err) {
+        console.error('Lead Call Tracking Error:', err);
+        res.status(500).json({ message: err.message });
     }
 });
 

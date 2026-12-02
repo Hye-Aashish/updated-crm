@@ -8,8 +8,9 @@ import {
     Building2, Users, CreditCard, FolderKanban, Bell, MessageSquare,
     Upload, Save, Plus, Trash2, Edit, Eye, EyeOff, Shield, Mail, CheckCircle, AlertCircle, Loader2,
     Layout, GripVertical, ChevronUp, ChevronDown, Brain, Sparkles, ExternalLink, KeyRound,
-    Clock, Coffee, Copy, Check, Send, Smartphone, QrCode, RefreshCw, Unlink, Wifi, WifiOff
+    Clock, Coffee, Copy, Check, Send, Smartphone, QrCode, RefreshCw, Unlink, Wifi, WifiOff, Calendar
 } from 'lucide-react'
+import { GoogleCalendarTab } from '@/components/settings/google-calendar-tab'
 import { Badge } from '@/components/ui/badge'
 import api from '@/lib/api-client'
 import { useToast } from '@/hooks/use-toast'
@@ -50,7 +51,7 @@ function hexToHSL(hex: string) {
     return `${(h * 360).toFixed(1)} ${(s * 100).toFixed(1)}% ${(l * 100).toFixed(1)}%`;
 }
 
-type SettingsTab = 'company' | 'users' | 'roles' | 'billing' | 'templates' | 'project-settings' | 'notifications' | 'email' | 'whatsapp' | 'dashboard-builder' | 'ai-config' | 'attendance'
+type SettingsTab = 'company' | 'users' | 'roles' | 'billing' | 'templates' | 'project-settings' | 'notifications' | 'email' | 'whatsapp' | 'google-calendar' | 'dashboard-builder' | 'ai-config' | 'attendance'
 
 export function SettingsPage() {
     const { currentUser, setSettings: setGlobalSettings } = useAppStore()
@@ -114,6 +115,7 @@ export function SettingsPage() {
         { id: 'notifications' as SettingsTab, label: 'Notifications', icon: Bell },
         { id: 'email' as SettingsTab, label: 'SMTP Settings', icon: Mail },
         { id: 'whatsapp' as SettingsTab, label: 'WhatsApp API', icon: MessageSquare },
+        { id: 'google-calendar' as SettingsTab, label: 'Google Calendar', icon: Calendar },
         { id: 'ai-config' as SettingsTab, label: 'AI Configuration', icon: Brain },
     ]
 
@@ -165,6 +167,7 @@ export function SettingsPage() {
                             {activeTab === 'notifications' && <NotificationsTab data={settings?.notifications} onSave={(d: any) => updateSettings('notifications', d)} saving={saving} />}
                             {activeTab === 'email' && <EmailSettingsTab data={settings?.emailSettings} onSave={(d: any) => updateSettings('emailSettings', d)} saving={saving} />}
                             {activeTab === 'whatsapp' && <WhatsAppSettingsTab data={settings?.whatsappSettings} onSave={(d: any) => updateSettings('whatsappSettings', d)} saving={saving} />}
+                            {activeTab === 'google-calendar' && <GoogleCalendarTab data={settings?.googleCalendar} onSave={(d: any) => updateSettings('googleCalendar', d)} saving={saving} />}
                             {activeTab === 'ai-config' && <AIConfigTab data={settings?.apiKeys} onSave={(d: any) => updateSettings('apiKeys', d)} saving={saving} />}
                         </>
                     )}

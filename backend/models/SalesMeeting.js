@@ -21,6 +21,13 @@ const salesMeetingSchema = new mongoose.Schema({
     },
     outcome: { type: String },
     notes: { type: String, default: '' },
+    guestEmails: [{ type: String, trim: true, lowercase: true }],
+    meetingLink: { type: String, default: '' },
+    googleEventId: { type: String, default: '' },
+    googleWorkspaceEventId: { type: String, default: '' },
+    googleCalendarLink: { type: String, default: '' },
+    googleSyncedAt: { type: Date },
+    reminderSentAt: { type: Date },
     sourceCallId: { type: mongoose.Schema.Types.ObjectId, ref: 'SalesCallLog' },
     rescheduledFromId: { type: mongoose.Schema.Types.ObjectId, ref: 'SalesMeeting' },
     rescheduleHistory: [{

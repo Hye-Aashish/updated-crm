@@ -3,6 +3,7 @@ const router = express.Router();
 const Hosting = require('../models/Hosting');
 const { protect, checkPermission } = require('../middleware/authMiddleware');
 const { applyCreatorScope, assertCreatorAccess } = require('../utils/dataScope');
+const { syncHostingToGoogle, cancelHostingFromGoogle } = require('../services/crmCalendarSync');
 
 // Auto status updater helper
 const updateHostingStatuses = async (servers) => {
@@ -126,6 +127,7 @@ router.post('/', protect, checkPermission('hosting', 'create'), async (req, res)
             .populate('clientId', 'name email company')
             .populate('projectId', 'name status');
 
+        void syncHostingToGoogle(populated, req.user, 'created').catch(() => {});
         res.status(201).json(populated);
     } catch (err) {
         res.status(400).json({ message: err.message });
@@ -153,6 +155,7 @@ router.put('/:id', protect, checkPermission('hosting', 'edit'), async (req, res)
             .populate('projectId', 'name status');
 
         if (!server) return res.status(404).json({ message: 'Server not found' });
+        void syncHostingToGoogle(server, req.user, 'updated').catch(() => {});
         res.json(server);
     } catch (err) {
         res.status(400).json({ message: err.message });
@@ -170,6 +173,7 @@ router.delete('/:id', protect, checkPermission('hosting', 'delete'), async (req,
         const access = await assertCreatorAccess(req.user, existing, 'hosting');
         if (!access.ok) return res.status(access.status).json({ message: access.message });
         await Hosting.findByIdAndDelete(req.params.id);
+        void cancelHostingFromGoogle(req.params.id, req.user).catch(() => {});
         res.json({ message: 'Server deleted successfully' });
     } catch (err) {
         res.status(500).json({ message: err.message });

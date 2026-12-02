@@ -8,6 +8,7 @@ const { protect, authorize, checkPermission } = require('../middleware/authMiddl
 const { assertInvoiceAccess } = require('../utils/assertAccess');
 const { applyCreatorScope, canViewAllRecords } = require('../utils/dataScope');
 const { timingSafeEqualStr } = require('../utils/securityHelpers');
+const { syncInvoiceToGoogle, cancelInvoiceFromGoogle } = require('../services/crmCalendarSync');
 const axios = require('axios');
 const crypto = require('crypto');
 
@@ -242,6 +243,7 @@ router.post('/', protect, checkPermission('invoices', 'create'), async (req, res
             }
         }
 
+        void syncInvoiceToGoogle(newInvoice, req.user, 'created').catch(() => {});
         res.status(201).json(newInvoice);
     } catch (err) {
         res.status(400).json({ message: err.message });
@@ -277,6 +279,7 @@ router.put('/:id', protect, checkPermission('invoices', 'edit'), async (req, res
         const updateData = {};
         allowed.forEach(key => { if (req.body[key] !== undefined) updateData[key] = req.body[key]; });
         const updatedInvoice = await Invoice.findByIdAndUpdate(req.params.id, updateData, { new: true });
+        void syncInvoiceToGoogle(updatedInvoice, req.user, 'updated').catch(() => {});
         res.json(updatedInvoice);
     } catch (err) {
         res.status(400).json({ message: err.message });
@@ -291,6 +294,7 @@ router.delete('/:id', protect, checkPermission('invoices', 'delete'), async (req
         const access = await assertInvoiceAccess(req, invoice);
         if (!access.ok) return res.status(access.status).json({ message: access.message });
         await Invoice.findByIdAndDelete(req.params.id);
+        void cancelInvoiceFromGoogle(req.params.id, req.user).catch(() => {});
         res.json({ message: 'Invoice deleted' });
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -522,6 +526,7 @@ router.post('/:id/manual-payment', protect, checkPermission('invoices', 'mark_pa
             recordedBy: req.user._id.toString()
         });
         await invoice.save();
+        void syncInvoiceToGoogle(invoice, req.user, 'updated').catch(() => {});
 
         res.json({ success: true, message: 'Invoice marked as paid manually', invoice });
     } catch (err) {
@@ -561,6 +566,7 @@ router.post('/:id/payments', protect, checkPermission('invoices', 'mark_paid'), 
         }
         invoice.updatedAt = new Date();
         await invoice.save();
+        void syncInvoiceToGoogle(invoice, req.user, 'updated').catch(() => {});
         res.json(invoice);
     } catch (err) {
         res.status(500).json({ message: err.message });

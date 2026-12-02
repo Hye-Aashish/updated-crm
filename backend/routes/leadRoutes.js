@@ -1487,6 +1487,40 @@ router.put('/:id', protect, checkPermission('leads', 'edit'), async (req, res) =
             } catch (integrationErr) {
                 console.error('[callMetricsIntegration]', integrationErr.message);
             }
+            if (updatedLead.reminder?.date && !updatedLead.reminder?.completed) {
+                try {
+                    const Setting = require('../models/Setting');
+                    const cfg = await Setting.findOne({ type: 'general' }).select('googleCalendar').lean();
+                    if (cfg?.googleCalendar?.syncFollowUps !== false) {
+                        const { syncAndNotifyEvent } = require('../services/googleCalendarService');
+                        const syncRes = await syncAndNotifyEvent({
+                            kind: 'lead_followup',
+                            action: 'updated',
+                            recordId: updatedLead._id.toString(),
+                            title: `Follow-up: ${updatedLead.company || updatedLead.name}`,
+                            description: updatedLead.lastNote || `Follow-up scheduled for lead ${updatedLead.name}`,
+                            startAt: updatedLead.reminder.date,
+                            endAt: new Date(new Date(updatedLead.reminder.date).getTime() + 30 * 60000),
+                            reminderMinutes: updatedLead.reminder.reminderMinutes || 15,
+                            ownerId: updatedLead.assignedTo || '',
+                            ownerName: updatedLead.assignedToName || '',
+                            clientName: updatedLead.company || updatedLead.name,
+                            leadId: updatedLead._id.toString(),
+                            existingGoogleEventId: updatedLead.reminder.googleReminderEventId || '',
+                            existingGoogleWorkspaceEventId: updatedLead.reminder.googleWorkspaceEventId || '',
+                            actorUser: req.user
+                        });
+                        if (syncRes.googleSynced) {
+                            updatedLead.reminder.googleReminderEventId = syncRes.googleEventId || updatedLead.reminder.googleReminderEventId;
+                            updatedLead.reminder.googleWorkspaceEventId = syncRes.googleWorkspaceEventId || updatedLead.reminder.googleWorkspaceEventId;
+                            updatedLead.reminder.googleCalendarLink = syncRes.googleCalendarLink || updatedLead.reminder.googleCalendarLink;
+                            await updatedLead.save();
+                        }
+                    }
+                } catch (syncErr) {
+                    console.error('[Lead PUT Google Sync]', syncErr.message);
+                }
+            }
         }
 
         // Pipeline automation (additive; no-op if no rules)
@@ -1725,6 +1759,46 @@ router.post('/:id/followups', protect, async (req, res) => {
             await notifyFollowUp(savedLead, User, { sendToApp: shouldSend, followUpType: followUpType || 'call' });
         } catch (integrationErr) {
             console.error('[callMetricsIntegration]', integrationErr.message);
+        }
+
+        if (savedLead.reminder?.date && !savedLead.reminder?.completed) {
+            try {
+                const Setting = require('../models/Setting');
+                const cfg = await Setting.findOne({ type: 'general' }).select('googleCalendar').lean();
+                if (cfg?.googleCalendar?.syncFollowUps !== false) {
+                    const { syncAndNotifyEvent } = require('../services/googleCalendarService');
+                    const notifyUserIds = Array.isArray(req.body.notifyUserIds)
+                        ? req.body.notifyUserIds.map((x) => String(x || '').trim()).filter(Boolean)
+                        : [];
+                    const syncRes = await syncAndNotifyEvent({
+                        kind: 'lead_followup',
+                        action: 'created',
+                        recordId: savedLead._id.toString(),
+                        title: `Follow-up: ${savedLead.company || savedLead.name}`,
+                        description: note || `Outcome: ${outcome}`,
+                        startAt: savedLead.reminder.date,
+                        endAt: new Date(new Date(savedLead.reminder.date).getTime() + 30 * 60000),
+                        reminderMinutes: savedLead.reminder.reminderMinutes || 15,
+                        ownerId: savedLead.assignedTo || req.user._id.toString(),
+                        ownerName: savedLead.assignedToName || userName,
+                        clientName: savedLead.company || savedLead.name,
+                        leadId: savedLead._id.toString(),
+                        attendeeIds: notifyUserIds,
+                        externalEmails: req.body.externalEmails || [],
+                        existingGoogleEventId: savedLead.reminder.googleReminderEventId || '',
+                        existingGoogleWorkspaceEventId: savedLead.reminder.googleWorkspaceEventId || '',
+                        actorUser: req.user
+                    });
+                    if (syncRes.googleSynced) {
+                        savedLead.reminder.googleReminderEventId = syncRes.googleEventId || savedLead.reminder.googleReminderEventId;
+                        savedLead.reminder.googleWorkspaceEventId = syncRes.googleWorkspaceEventId || savedLead.reminder.googleWorkspaceEventId;
+                        savedLead.reminder.googleCalendarLink = syncRes.googleCalendarLink || savedLead.reminder.googleCalendarLink;
+                        await savedLead.save();
+                    }
+                }
+            } catch (syncErr) {
+                console.error('[Lead Followup Google Sync]', syncErr.message);
+            }
         }
 
         res.json(savedLead);
