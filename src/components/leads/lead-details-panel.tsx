@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import {
     Bell, Trash2, Edit2, Check, X, Star, MessageSquare, PhoneCall,
     Clock, Calendar, UserCheck, AlertTriangle, PhoneOff, Mail, CheckCircle2, Loader2,
-    Mic, Smartphone
+    Mic, Smartphone, Sparkles
 } from 'lucide-react'
 import { Checkbox } from '@/components/ui/checkbox'
 import { formatCurrency } from '@/lib/utils'
@@ -270,6 +270,7 @@ export function LeadDetailsPanel({
     const [timeline, setTimeline] = useState<any[] | null>(null)
     const [callLogs, setCallLogs] = useState<any[]>([])
     const [expandedRecording, setExpandedRecording] = useState<string | null>(null)
+    const [expandedTranscript, setExpandedTranscript] = useState<string | null>(null)
     const [sequences, setSequences] = useState<any[]>([])
     const [referredBy, setReferredBy] = useState((lead as any).referredBy || '')
 
@@ -522,20 +523,34 @@ export function LeadDetailsPanel({
                                                 {call.createdByName || 'Agent'} · {formatCallDuration(call.duration)} talk time
                                             </p>
                                         </div>
-                                        {call.hasRecording && call.recordingUrl ? (
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                variant="outline"
-                                                className="h-8 text-[11px] font-bold shrink-0"
-                                                onClick={() => setExpandedRecording(expandedRecording === rowKey ? null : rowKey)}
-                                            >
-                                                <Mic className="h-3.5 w-3.5 mr-1" />
-                                                {expandedRecording === rowKey ? 'Hide' : 'Play'}
-                                            </Button>
-                                        ) : (
-                                            <span className="text-[10px] text-muted-foreground shrink-0 pt-1">No recording</span>
-                                        )}
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                            {(call.transcriptSummary || call.transcriptText) ? (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="outline"
+                                                    className="h-8 text-[11px] font-bold"
+                                                    onClick={() => setExpandedTranscript(expandedTranscript === rowKey ? null : rowKey)}
+                                                >
+                                                    <Sparkles className="h-3.5 w-3.5 mr-1 text-violet-600" />
+                                                    {expandedTranscript === rowKey ? 'Hide AI' : 'Transcript'}
+                                                </Button>
+                                            ) : null}
+                                            {call.hasRecording && call.recordingUrl ? (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="outline"
+                                                    className="h-8 text-[11px] font-bold shrink-0"
+                                                    onClick={() => setExpandedRecording(expandedRecording === rowKey ? null : rowKey)}
+                                                >
+                                                    <Mic className="h-3.5 w-3.5 mr-1" />
+                                                    {expandedRecording === rowKey ? 'Hide' : 'Play'}
+                                                </Button>
+                                            ) : (
+                                                <span className="text-[10px] text-muted-foreground shrink-0 pt-1">No recording</span>
+                                            )}
+                                        </div>
                                     </div>
                                     {expandedRecording === rowKey && call.recordingUrl ? (
                                         <audio controls preload="metadata" className="w-full h-9" src={call.recordingUrl}>
@@ -543,6 +558,31 @@ export function LeadDetailsPanel({
                                                 Open recording
                                             </a>
                                         </audio>
+                                    ) : null}
+                                    {expandedTranscript === rowKey && (call.transcriptSummary || call.transcriptText) ? (
+                                        <div className="rounded-lg border border-violet-500/20 bg-violet-500/5 p-2.5 space-y-1.5 text-xs">
+                                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                                <span className="text-[10px] font-bold uppercase tracking-wider text-violet-700 dark:text-violet-300">
+                                                    AI Call Transcript
+                                                </span>
+                                                <div className="flex items-center gap-1">
+                                                    {call.transcriptLanguage ? (
+                                                        <Badge variant="outline" className="text-[9px] h-4 px-1.5">{call.transcriptLanguage}</Badge>
+                                                    ) : null}
+                                                    {call.transcriptSentiment ? (
+                                                        <Badge variant="secondary" className="text-[9px] h-4 px-1.5 capitalize">{call.transcriptSentiment}</Badge>
+                                                    ) : null}
+                                                </div>
+                                            </div>
+                                            {call.transcriptSummary ? (
+                                                <p className="text-[11px] font-medium text-foreground">{call.transcriptSummary}</p>
+                                            ) : null}
+                                            {call.transcriptText ? (
+                                                <pre className="text-[11px] text-muted-foreground whitespace-pre-wrap font-sans max-h-40 overflow-y-auto pt-1 border-t border-border/40">
+                                                    {call.transcriptText}
+                                                </pre>
+                                            ) : null}
+                                        </div>
                                     ) : null}
                                 </div>
                             )
