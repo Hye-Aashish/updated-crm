@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
-import { Plus, Settings, List, LayoutGrid, FileText, Trash2, Search, ArrowUp, ArrowDown, UserCheck, TrendingUp, Filter } from 'lucide-react'
+import { Plus, Settings, List, LayoutGrid, FileText, Trash2, Search, ArrowUp, ArrowDown, UserCheck, TrendingUp, Filter, Sparkles } from 'lucide-react'
 import api from '@/lib/api-client'
 import { useToast } from '@/hooks/use-toast'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -19,8 +19,10 @@ import { LeadFormBuilder } from '@/components/leads/lead-form-builder'
 import { FollowUpDialog } from '@/components/leads/follow-up-dialog'
 import { TelecallerPerformanceDialog } from '@/components/leads/telecaller-performance-dialog'
 import { AssignLeadDialog } from '@/components/leads/assign-lead-dialog'
+import { TelecallerDailyWorkspace } from '@/components/leads/telecaller-daily-workspace'
 import { PageSkeleton } from '@/components/ui/page-skeleton'
 import type { Lead } from '@/types'
+import { mapLead } from '@/lib/mappers'
 import { getLeadFollowUpInfo, sortLeadsByFollowUpPriority } from '@/lib/followup-utils'
 
 const COLOR_OPTIONS = [
@@ -40,7 +42,8 @@ export function LeadsPage() {
         updateLeadStage, assignLead, bulkAssignLeads, deleteLead, addActivity, logFollowUp, reorderStages, fetchData, loading
     } = useLeadsData()
 
-    const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban')
+    const [viewMode, setViewMode] = useState<'kanban' | 'list' | 'action_plan'>('kanban')
+    const [actionPlanRefreshSignal, setActionPlanRefreshSignal] = useState<number>(0)
     const [draggedLead, setDraggedLead] = useState<Lead | null>(null)
     const [selectedLead, setSelectedLead] = useState<Lead | null>(null)
     const [followUpLead, setFollowUpLead] = useState<Lead | null>(null)
@@ -275,6 +278,7 @@ export function LeadsPage() {
             }
             // Put newly created lead at the TOP
             setLeads([newLeadDoc, ...leads])
+            setActionPlanRefreshSignal(s => s + 1)
             setNewLead({ name: '', company: '', value: '', source: '', email: '', phone: '', project: '', assignedTo: '' })
             setIsLeadDialogOpen(false)
             toast({ title: "Success", description: "Lead added successfully" })
@@ -321,6 +325,32 @@ export function LeadsPage() {
     const handleOpenFollowUp = (targetLead: Lead) => {
         setFollowUpLead(targetLead)
         setIsFollowUpModalOpen(true)
+    }
+
+    const resolveLeadForWorkspace = async (leadId: string): Promise<Lead | null> => {
+        const found = leads.find(l => l.id === leadId || (l as any)._id === leadId)
+        if (found) return found
+        try {
+            const res = await api.get(`/leads/${leadId}`)
+            return mapLead(res.data)
+        } catch {
+            return null
+        }
+    }
+
+    const handleWorkspaceOpenLead = async (leadId: string) => {
+        const target = await resolveLeadForWorkspace(leadId)
+        if (target) {
+            setSelectedLead(target)
+            setViewLeadDialogOpen(true)
+        }
+    }
+
+    const handleWorkspaceOpenFollowUp = async (leadId: string) => {
+        const target = await resolveLeadForWorkspace(leadId)
+        if (target) {
+            handleOpenFollowUp(target)
+        }
     }
 
     const handleOpenAssignLead = (targetLead: Lead) => {
@@ -378,67 +408,71 @@ export function LeadsPage() {
                 </div>
 
                 <div className="page-toolbar flex flex-wrap items-center gap-2 sm:gap-3 w-full min-w-0 max-md:overflow-x-auto max-md:flex-nowrap max-md:pb-1">
-                    {/* Search Bar */}
-                    <div className="relative w-full sm:w-[200px] sm:min-w-[160px] sm:max-w-[240px] sm:flex-1 lg:flex-none shrink-0 max-md:min-w-[160px]">
-                        <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                        <Input
-                            placeholder="Search lead or phone..."
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            className="h-9 pl-9 rounded-xl border-border/60 text-xs font-semibold bg-card w-full"
-                        />
-                    </div>
+                    {viewMode !== 'action_plan' && (
+                        <>
+                            {/* Search Bar */}
+                            <div className="relative w-full sm:w-[200px] sm:min-w-[160px] sm:max-w-[240px] sm:flex-1 lg:flex-none shrink-0 max-md:min-w-[160px]">
+                                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                                <Input
+                                    placeholder="Search lead or phone..."
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    className="h-9 pl-9 rounded-xl border-border/60 text-xs font-semibold bg-card w-full"
+                                />
+                            </div>
 
-                    {/* Agent / Telecaller Filter (Admin / Owner view) */}
-                    {isAdminOrOwner && (
-                        <div className="w-full sm:w-[180px] sm:min-w-[150px] sm:max-w-[220px] sm:flex-1 lg:flex-none shrink-0 max-md:min-w-[150px]">
-                            <Select value={selectedAgentFilter} onValueChange={setSelectedAgentFilter}>
-                                <SelectTrigger className="h-9 rounded-xl border-border/60 text-xs font-semibold bg-card w-full">
-                                    <div className="flex items-center gap-1.5 truncate">
-                                        <UserCheck className="h-3.5 w-3.5 text-primary shrink-0" />
-                                        <SelectValue placeholder="All Agents / Telecallers" />
-                                    </div>
-                                </SelectTrigger>
-                                <SelectContent className="rounded-xl text-xs max-h-[260px]">
-                                    <SelectItem value="all" className="text-xs font-bold">
-                                        All Agents ({leads.length})
-                                    </SelectItem>
-                                    {agentList.map(a => (
-                                        <SelectItem key={a.id} value={a.id} className="text-xs font-semibold">
-                                            {a.name} ({a.count})
-                                        </SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
-                        </div>
-                    )}
-
-                    {/* Web Lead Form Filter */}
-                    <div className="w-full sm:w-[180px] sm:min-w-[150px] sm:max-w-[220px] sm:flex-1 lg:flex-none shrink-0 max-md:min-w-[150px]">
-                        <Select value={selectedFormFilter} onValueChange={setSelectedFormFilter}>
-                            <SelectTrigger className="h-9 rounded-xl border-border/60 text-xs font-semibold bg-card w-full">
-                                <div className="flex items-center gap-1.5 truncate">
-                                    <FileText className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
-                                    <SelectValue placeholder="All Sources & Forms" />
+                            {/* Agent / Telecaller Filter (Admin / Owner view) */}
+                            {isAdminOrOwner && (
+                                <div className="w-full sm:w-[180px] sm:min-w-[150px] sm:max-w-[220px] sm:flex-1 lg:flex-none shrink-0 max-md:min-w-[150px]">
+                                    <Select value={selectedAgentFilter} onValueChange={setSelectedAgentFilter}>
+                                        <SelectTrigger className="h-9 rounded-xl border-border/60 text-xs font-semibold bg-card w-full">
+                                            <div className="flex items-center gap-1.5 truncate">
+                                                <UserCheck className="h-3.5 w-3.5 text-primary shrink-0" />
+                                                <SelectValue placeholder="All Agents / Telecallers" />
+                                            </div>
+                                        </SelectTrigger>
+                                        <SelectContent className="rounded-xl text-xs max-h-[260px]">
+                                            <SelectItem value="all" className="text-xs font-bold">
+                                                All Agents ({leads.length})
+                                            </SelectItem>
+                                            {agentList.map(a => (
+                                                <SelectItem key={a.id} value={a.id} className="text-xs font-semibold">
+                                                    {a.name} ({a.count})
+                                                </SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
                                 </div>
-                            </SelectTrigger>
-                            <SelectContent className="rounded-xl text-xs max-h-[260px]">
-                                <SelectItem value="all" className="text-xs font-bold">
-                                    All Leads ({leads.length})
-                                </SelectItem>
-                                {totalWebFormLeads > 0 && (
-                                    <SelectItem value="any_form" className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
-                                        All Web Forms ({totalWebFormLeads})
-                                    </SelectItem>
-                                )}
-                                {formFilterList.map(f => (
-                                    <SelectItem key={f.id} value={f.title} className="text-xs font-semibold">
-                                        {f.title} ({f.count})
-                                    </SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
-                    </div>
+                            )}
+
+                            {/* Web Lead Form Filter */}
+                            <div className="w-full sm:w-[180px] sm:min-w-[150px] sm:max-w-[220px] sm:flex-1 lg:flex-none shrink-0 max-md:min-w-[150px]">
+                                <Select value={selectedFormFilter} onValueChange={setSelectedFormFilter}>
+                                    <SelectTrigger className="h-9 rounded-xl border-border/60 text-xs font-semibold bg-card w-full">
+                                        <div className="flex items-center gap-1.5 truncate">
+                                            <FileText className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                                            <SelectValue placeholder="All Sources & Forms" />
+                                        </div>
+                                    </SelectTrigger>
+                                    <SelectContent className="rounded-xl text-xs max-h-[260px]">
+                                        <SelectItem value="all" className="text-xs font-bold">
+                                            All Leads ({leads.length})
+                                        </SelectItem>
+                                        {totalWebFormLeads > 0 && (
+                                            <SelectItem value="any_form" className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                                                All Web Forms ({totalWebFormLeads})
+                                            </SelectItem>
+                                        )}
+                                        {formFilterList.map(f => (
+                                            <SelectItem key={f.id} value={f.title} className="text-xs font-semibold">
+                                                {f.title} ({f.count})
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                        </>
+                    )}
 
                     <div className="flex bg-muted/40 rounded-xl p-1 border border-border/40 shrink-0">
                         <Button
@@ -458,6 +492,15 @@ export function LeadsPage() {
                         >
                             <List className="mr-1.5 h-3.5 w-3.5" />
                             List
+                        </Button>
+                        <Button
+                            variant={viewMode === 'action_plan' ? 'secondary' : 'ghost'}
+                            size="sm"
+                            onClick={() => setViewMode('action_plan')}
+                            className={`h-7 px-3 rounded-lg font-bold text-xs ${viewMode === 'action_plan' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+                        >
+                            <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                            Today&apos;s Plan
                         </Button>
                     </div>
 
@@ -612,17 +655,19 @@ export function LeadsPage() {
             </div>
 
 
-            {/* 2. Interactive Follow-up Counter Header Cards */}
-            <div className="shrink-0">
-                <LeadsKPI
-                    allLeads={userScopedLeads}
-                    selectedFollowUpFilter={selectedFollowUpFilter}
-                    onSelectFollowUpFilter={setSelectedFollowUpFilter}
-                />
-            </div>
+            {/* 2. Interactive Follow-up Counter Header Cards (hidden in focused Action Plan view for zero clutter) */}
+            {viewMode !== 'action_plan' && (
+                <div className="shrink-0">
+                    <LeadsKPI
+                        allLeads={userScopedLeads}
+                        selectedFollowUpFilter={selectedFollowUpFilter}
+                        onSelectFollowUpFilter={setSelectedFollowUpFilter}
+                    />
+                </div>
+            )}
 
             {/* Active Filter Indicators Banner */}
-            {(selectedFormFilter !== 'all' || (isAdminOrOwner && selectedAgentFilter !== 'all')) && (
+            {viewMode !== 'action_plan' && (selectedFormFilter !== 'all' || (isAdminOrOwner && selectedAgentFilter !== 'all')) && (
                 <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
                         <span className="font-extrabold text-foreground flex items-center gap-1.5">
@@ -678,7 +723,15 @@ export function LeadsPage() {
 
             {/* 3. Board viewport: mobile gets guaranteed height; desktop fills remaining space */}
             <div className="min-h-0 flex flex-col overflow-hidden h-[min(72dvh,640px)] md:h-auto md:flex-1">
-                {viewMode === 'kanban' ? (
+                {viewMode === 'action_plan' ? (
+                    <TelecallerDailyWorkspace
+                        isAdminOrOwner={isAdminOrOwner}
+                        stages={stages}
+                        onOpenLead={handleWorkspaceOpenLead}
+                        onOpenFollowUp={handleWorkspaceOpenFollowUp}
+                        refreshSignal={actionPlanRefreshSignal}
+                    />
+                ) : viewMode === 'kanban' ? (
                     <KanbanBoard
                         stages={stages}
                         leads={filteredLeads}
@@ -713,10 +766,10 @@ export function LeadsPage() {
                 lead={selectedLead}
                 isOpen={viewLeadDialogOpen}
                 onClose={() => setViewLeadDialogOpen(false)}
-                onUpdate={(updated) => { setSelectedLead(updated); setLeads(leads.map(l => l.id === updated.id ? updated : l)) }}
+                onUpdate={(updated) => { setSelectedLead(updated); setLeads(leads.map(l => l.id === updated.id ? updated : l)); setActionPlanRefreshSignal(s => s + 1) }}
                 onOpenFollowUp={handleOpenFollowUp}
-                onDelete={deleteLead}
-                onAddActivity={addActivity}
+                onDelete={async (id) => { await deleteLead(id); setActionPlanRefreshSignal(s => s + 1) }}
+                onAddActivity={async (leadId, content, outcome) => { const res = await addActivity(leadId, content, outcome); setActionPlanRefreshSignal(s => s + 1); return res }}
                 isAdminOrOwner={isAdminOrOwner}
                 users={users}
                 onAssignLead={assignLead}
@@ -727,7 +780,11 @@ export function LeadsPage() {
                 isOpen={isFollowUpModalOpen}
                 onClose={() => { setIsFollowUpModalOpen(false); setFollowUpLead(null); }}
                 stages={stages}
-                onSaveFollowUp={logFollowUp}
+                onSaveFollowUp={async (leadId, payload) => {
+                    const res = await logFollowUp(leadId, payload)
+                    setActionPlanRefreshSignal(s => s + 1)
+                    return res
+                }}
             />
 
             <AssignLeadDialog

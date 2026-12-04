@@ -133,6 +133,14 @@ exports.createQuotation = async (req, res) => {
                 data.clientPhone = client.phone;
                 data.clientAddress = client.address;
             }
+        } else if (data.leadId) {
+            const Lead = require('../models/Lead');
+            const lead = await Lead.findById(data.leadId).select('name company email phone').lean();
+            if (lead) {
+                if (!data.clientName) data.clientName = lead.company || lead.name;
+                if (!data.clientEmail) data.clientEmail = lead.email || '';
+                if (!data.clientPhone) data.clientPhone = lead.phone || '';
+            }
         }
 
         // If no project title provided, generate a default one
@@ -566,11 +574,97 @@ exports.deleteQuotation = async (req, res) => {
     }
 };
 
+// Helper: Match an active Lead for quotation view alerts (by leadId, phone tail, or email)
+async function findMatchingLeadForQuotation(quotation) {
+    try {
+        const Lead = require('../models/Lead');
+        if (quotation.leadId) {
+            const direct = await Lead.findById(quotation.leadId).select('_id name company assignedTo createdBy').lean();
+            if (direct) return direct;
+        }
+        const orClauses = [];
+        const rawPhone = String(quotation.clientPhone || '').replace(/\D/g, '');
+        if (rawPhone.length >= 10) {
+            const tail = rawPhone.slice(-10);
+            const flexibleTail = tail.split('').join('[\\s-]*');
+            orClauses.push({ phone: { $regex: `${flexibleTail}\\s*$` } });
+        }
+        const email = String(quotation.clientEmail || '').trim();
+        if (email) {
+            orClauses.push({ email: new RegExp(`^${email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
+        }
+        if (!orClauses.length) return null;
+        return await Lead.findOne({
+            archived: { $ne: true },
+            $or: orClauses
+        }).sort({ updatedAt: -1 }).select('_id name company assignedTo createdBy').lean();
+    } catch {
+        return null;
+    }
+}
+
 // Public View & Approval (token-verified when publicToken is set)
 exports.getQuotationPublic = async (req, res) => {
     try {
         const quotation = await resolvePublicQuotation(req.params.id, req.query.token);
         if (!quotation) return res.status(404).json({ message: 'Quotation not found' });
+
+        // Track client views in MongoDB unless explicitly flagged as internal preview
+        if (req.query.preview !== '1' && !['rejected', 'expired'].includes(quotation.status)) {
+            try {
+                const now = new Date();
+                const tenMinAgo = new Date(now.getTime() - 10 * 60 * 1000);
+                const shouldNotify = !quotation.lastViewNotifiedAt || quotation.lastViewNotifiedAt < tenMinAgo;
+
+                const ua = String(req.headers['user-agent'] || '').slice(0, 180);
+                const updateDoc = {
+                    $inc: { viewCount: 1 },
+                    $set: {
+                        lastViewedAt: now,
+                        ...(shouldNotify ? { lastViewNotifiedAt: now } : {})
+                    },
+                    $push: {
+                        viewHistory: {
+                            $each: [{ viewedAt: now, userAgent: ua }],
+                            $slice: -20
+                        }
+                    }
+                };
+                await Quotation.updateOne({ _id: quotation._id }, updateDoc);
+                quotation.viewCount = (quotation.viewCount || 0) + 1;
+                quotation.lastViewedAt = now;
+
+                if (shouldNotify) {
+                    const matchedLead = await findMatchingLeadForQuotation(quotation);
+                    const targetUsers = [
+                        matchedLead?.assignedTo,
+                        matchedLead?.createdBy,
+                        quotation.createdBy
+                    ].filter(Boolean).map(String);
+
+                    if (targetUsers.length > 0) {
+                        const { notifyUsersRealtime } = require('../utils/realtimeNotifier');
+                        const displayClient = matchedLead?.company || matchedLead?.name || quotation.clientName || 'Client';
+                        await notifyUsersRealtime({
+                            userIds: targetUsers,
+                            title: 'Hot Signal: Quotation Opened',
+                            message: `${displayClient} just opened Quotation #${quotation.quotationNumber || ''} (${quotation.viewCount} view${quotation.viewCount > 1 ? 's' : ''}) — call immediately!`,
+                            type: 'lead_hot_signal',
+                            relatedId: String(matchedLead?._id || quotation._id),
+                            relatedType: matchedLead ? 'Lead' : 'Quotation',
+                            link: '/leads',
+                            eventName: 'notification_received',
+                            extraPayload: {
+                                quotationId: String(quotation._id),
+                                leadId: matchedLead ? String(matchedLead._id) : ''
+                            }
+                        });
+                    }
+                }
+            } catch (trackErr) {
+                console.error('[Quotation View Telemetry Error]', trackErr.message);
+            }
+        }
 
         const Setting = require('../models/Setting');
         const settings = await Setting.findOne({ type: 'general' });

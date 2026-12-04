@@ -41,6 +41,7 @@ const quotationSchema = new mongoose.Schema({
     parentQuotation: { type: mongoose.Schema.Types.ObjectId, ref: 'Quotation' },
 
     clientId: { type: mongoose.Schema.Types.ObjectId, ref: 'Client' },
+    leadId: { type: mongoose.Schema.Types.ObjectId, ref: 'Lead', index: true },
     clientName: String,
     clientEmail: String,
     clientPhone: String,
@@ -106,7 +107,14 @@ const quotationSchema = new mongoose.Schema({
     publicToken: { type: String, index: true },
     linkedProjectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Project' },
     approvedAt: Date,
-    rejectedReason: String
+    rejectedReason: String,
+    viewCount: { type: Number, default: 0 },
+    lastViewedAt: { type: Date, index: true },
+    lastViewNotifiedAt: { type: Date },
+    viewHistory: [{
+        viewedAt: { type: Date, default: Date.now },
+        userAgent: { type: String, default: '' }
+    }]
 }, {
     timestamps: true
 });

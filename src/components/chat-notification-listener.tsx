@@ -99,11 +99,13 @@ export function ChatNotificationListener() {
             }
 
             playMessageSound();
+            const isHotSignal = notif.type === 'lead_hot_signal';
             toast({
-                title: `📅 ${notif.title || 'New Notification'}`,
+                title: `${isHotSignal ? '🔥' : '📅'} ${notif.title || 'New Notification'}`,
                 description: notif.message || '',
-                duration: 6000
+                duration: isHotSignal ? 8000 : 6000
             });
+            window.dispatchEvent(new CustomEvent('crm-action-plan-refresh', { detail: notif }));
             void showDesktopNotification({
                 title: notif.title || 'NEXCRM Alert',
                 body: notif.message || '',

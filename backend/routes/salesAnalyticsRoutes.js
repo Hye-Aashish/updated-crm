@@ -20,6 +20,7 @@ const {
     calculateOverviewKPIs,
     buildLeadCallTrackingReport
 } = require('../services/salesAnalyticsService');
+const { buildTelecallerActionPlan } = require('../services/telecallerActionPlanService');
 
 // ── GET /overview — Complete Dashboard KPIs for custom date ranges ──────────
 router.get('/overview', protect, async (req, res) => {
@@ -595,6 +596,27 @@ router.post('/targets', protect, authorize('admin', 'owner'), async (req, res) =
         res.status(201).json(saved);
     } catch (err) {
         res.status(400).json({ message: err.message });
+    }
+});
+
+// ── GET /daily-action-plan — Auto-sorted 5-tier Telecaller Daily Workspace ("Aaj Ka Action Plan") ──
+router.get('/daily-action-plan', protect, async (req, res) => {
+    try {
+        const { agentId, agentIds } = req.query;
+        const authResolution = await resolveAuthorizedAgents(req.user, agentIds || agentId);
+
+        const plan = await buildTelecallerActionPlan({
+            agentIds: authResolution.agentIds,
+            agentNames: authResolution.agentNames
+        });
+
+        res.json({
+            ...plan,
+            isPersonalView: !authResolution.canViewAll
+        });
+    } catch (err) {
+        console.error('Daily Action Plan Error:', err);
+        res.status(500).json({ message: err.message });
     }
 });
 

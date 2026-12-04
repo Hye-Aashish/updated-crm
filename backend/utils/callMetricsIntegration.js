@@ -42,9 +42,10 @@ const notifyFollowUp = async (lead, User, { sendToApp = false, followUpType = 'c
     }
 };
 
-const dispatchToApp = async (lead, User) => {
-    if (!enabled() || !lead) return;
-    const assignedToEmail = await assigneeEmailForLead(lead, User);
+const dispatchToApp = async (lead, User, fallbackAgentEmail = '') => {
+    if (!enabled() || !lead) return { dispatched: false, reason: 'not_configured' };
+    const assignedToEmail = (await assigneeEmailForLead(lead, User)) || String(fallbackAgentEmail || '').trim().toLowerCase();
+    if (!assignedToEmail) return { dispatched: false, reason: 'missing_agent_email' };
     try {
         await axios.post(`${apiBase()}/api/integrations/crm/dispatch`, {
             agentEmail: assignedToEmail,
@@ -52,8 +53,10 @@ const dispatchToApp = async (lead, User) => {
             clientName: lead.name || '',
             outboundNote: lead.company ? `CRM lead · ${lead.company}` : 'CRM lead'
         }, { headers: headers(), timeout: 12000 });
+        return { dispatched: true, agentEmail: assignedToEmail };
     } catch (error) {
         console.error('[callMetricsIntegration:dispatch]', error.response?.data?.message || error.message);
+        return { dispatched: false, reason: error.response?.data?.message || error.message };
     }
 };
 

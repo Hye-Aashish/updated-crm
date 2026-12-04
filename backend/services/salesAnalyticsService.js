@@ -1014,9 +1014,11 @@ async function buildLeadCallTrackingReport({
             stage: lead.stage || 'new',
             value: Number(lead.value) || 0,
             source: lead.source || 'Direct',
+            project: lead.project || '',
             aiPriority: lead.aiPriority || 'red',
             assignedTo: assignedAgentId,
             assignedToName: assignedAgentName,
+            assignedAt: lead.assignedAt || lead.createdAt,
             createdAt: lead.createdAt,
             priorityTier,
             priorityScore,
@@ -1141,6 +1143,8 @@ async function buildLeadCallTrackingReport({
 module.exports = {
     resolveDateRange,
     formatDuration,
+    formatElapsedShort,
+    getIstDayBounds,
     resolveAuthorizedAgents,
     calculateOverviewKPIs,
     buildLeadCallTrackingReport

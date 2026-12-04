@@ -17,7 +17,8 @@ import {
     Search,
     BarChart3,
     ArrowRightLeft,
-    PhoneForwarded
+    PhoneForwarded,
+    Sparkles
 } from 'lucide-react'
 import { formatCurrency } from '@/lib/utils'
 import { useNavigate } from 'react-router-dom'
@@ -34,6 +35,7 @@ import { SalesFilterBar, type SalesFilterState } from '@/components/dashboard/sa
 import { SalesKpiCards } from '@/components/dashboard/sales-kpi-cards'
 import { SalesCalendar } from '@/components/dashboard/sales-calendar'
 import { LeadCallTrackingTab } from '@/components/dashboard/lead-call-tracking-tab'
+import { TelecallerDailyWorkspace } from '@/components/leads/telecaller-daily-workspace'
 
 export function SalesDashboardPage() {
     const navigate = useNavigate()
@@ -56,7 +58,7 @@ export function SalesDashboardPage() {
     const [analyticsOverview, setAnalyticsOverview] = useState<any>(null)
     const [searchQuery, setSearchQuery] = useState<string>('')
     const [isPerformanceModalOpen, setIsPerformanceModalOpen] = useState(false)
-    const [activeDashboardTab, setActiveDashboardTab] = useState<'overview' | 'lead_tracking'>('overview')
+    const [activeDashboardTab, setActiveDashboardTab] = useState<'overview' | 'lead_tracking' | 'action_plan'>('overview')
 
     useEffect(() => {
         api.get('/leads/stages').then(res => {
@@ -252,15 +254,37 @@ export function SalesDashboardPage() {
                             {summary?.totalLeads ?? 0}
                         </span>
                     </button>
+                    <button
+                        type="button"
+                        onClick={() => setActiveDashboardTab('action_plan')}
+                        className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+                            activeDashboardTab === 'action_plan'
+                                ? 'bg-emerald-600 text-white shadow-sm'
+                                : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
+                        }`}
+                    >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>Today&apos;s Action Plan</span>
+                    </button>
                 </div>
                 <span className="text-[11px] font-semibold text-muted-foreground px-2">
-                    {activeDashboardTab === 'lead_tracking'
+                    {activeDashboardTab === 'action_plan'
+                        ? 'Auto-sorted P1–P5 Telecaller Daily Calling Queue (Hot Signals, 15m SLA, Follow-ups & Smart Retry)'
+                        : activeDashboardTab === 'lead_tracking'
                         ? 'Day-wise call counts (3x/4x+), follow-up gaps, never-called leads & telecaller accountability'
                         : 'Live revenue, agent leaderboard, conversion funnel & calling agenda'}
                 </span>
             </div>
 
-            {activeDashboardTab === 'lead_tracking' ? (
+            {activeDashboardTab === 'action_plan' ? (
+                <TelecallerDailyWorkspace
+                    agents={data?.allAgents || data?.agents || []}
+                    selectedAgentId={filters.selectedAgent}
+                    isAdminOrOwner={isAdminOrOwner}
+                    stages={displayStages}
+                    compactHeight
+                />
+            ) : activeDashboardTab === 'lead_tracking' ? (
                 <LeadCallTrackingTab
                     agents={data?.allAgents || data?.agents || []}
                     selectedAgentId={filters.selectedAgent}

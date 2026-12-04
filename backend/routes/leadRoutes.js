@@ -1635,6 +1635,31 @@ router.post('/:id/activities', protect, async (req, res) => {
     }
 });
 
+// POST /:id/dispatch-call - Quick dial dispatch to CallMetrics app (with tel fallback metadata)
+router.post('/:id/dispatch-call', protect, async (req, res) => {
+    try {
+        const lead = await Lead.findById(req.params.id);
+        if (!lead) return res.status(404).json({ message: 'Lead not found' });
+
+        const canAccess = await isAuthorizedForLead(req.user, lead);
+        if (!canAccess) {
+            return res.status(403).json({ message: 'Not authorized to call this lead' });
+        }
+
+        const { dispatchToApp } = require('../utils/callMetricsIntegration');
+        const result = await dispatchToApp(lead, User, req.user?.email || '');
+
+        res.json({
+            dispatched: Boolean(result?.dispatched),
+            reason: result?.reason || '',
+            phone: lead.phone || '',
+            leadName: lead.name || ''
+        });
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
 // POST /:id/followups - Log a Follow-up Interaction with Outcome, Call Duration, and Next Follow-up
 router.post('/:id/followups', protect, async (req, res) => {
     try {
